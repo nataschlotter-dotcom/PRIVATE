@@ -1,0 +1,16 @@
+{
+  "name": "POS Nata & Schlott",
+  "short_name": "POS N&S",
+  "description": "Punto de venta de Nata & Schlott",
+  "lang": "es-CL",
+  "start_url": "/#/pedido",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#4b4f54",
+  "theme_color": "#3a3e42",
+  "icons": [
+    { "src": "/icono-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

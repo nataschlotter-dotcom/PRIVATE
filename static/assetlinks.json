@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "cl.nataschlott.pos",
+      "sha256_cert_fingerprints": [
+        "C7:BE:8D:74:CD:29:FD:24:9C:94:F1:96:89:06:EE:51:A7:68:01:A4:AA:8D:E0:6F:78:ED:A6:7B:4A:16:28:E9"
+      ]
+    }
+  }
+]
