@@ -194,6 +194,13 @@ CREATE TABLE IF NOT EXISTS fudo_sincronizaciones(id INTEGER PRIMARY KEY, tienda_
   creado TEXT NOT NULL, usuario_id INTEGER REFERENCES usuarios(id), estado TEXT NOT NULL DEFAULT 'VIGENTE', detalle TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS pos_inventarios(referencia TEXT PRIMARY KEY, inventario_id INTEGER NOT NULL REFERENCES inventarios(id));
 CREATE TABLE IF NOT EXISTS pos_mermas(referencia TEXT NOT NULL, merma_id INTEGER NOT NULL REFERENCES mermas(id), PRIMARY KEY(referencia, merma_id));
+CREATE TABLE IF NOT EXISTS pos_compras(referencia TEXT PRIMARY KEY, compra_id INTEGER NOT NULL REFERENCES compras(id));
+CREATE TABLE IF NOT EXISTS solicitudes(id INTEGER PRIMARY KEY, tienda_id INTEGER NOT NULL REFERENCES tiendas(id), creado TEXT NOT NULL,
+  estado TEXT NOT NULL DEFAULT 'PENDIENTE' CHECK(estado IN ('PENDIENTE','EN_PREPARACION','ATENDIDA','RECHAZADA','ANULADA')),
+  responsable TEXT NOT NULL DEFAULT '', obs TEXT NOT NULL DEFAULT '', referencia TEXT NOT NULL UNIQUE, respuesta TEXT NOT NULL DEFAULT '',
+  actualizado TEXT, actualizado_por INTEGER REFERENCES usuarios(id), despacho_id INTEGER REFERENCES despachos(id));
+CREATE TABLE IF NOT EXISTS solicitud_items(solicitud_id INTEGER NOT NULL REFERENCES solicitudes(id) ON DELETE CASCADE,
+  articulo_id INTEGER NOT NULL REFERENCES articulos(id), cantidad REAL NOT NULL, PRIMARY KEY(solicitud_id, articulo_id));
 CREATE TABLE IF NOT EXISTS ediciones(id INTEGER PRIMARY KEY, doc_tipo TEXT NOT NULL, doc_id INTEGER NOT NULL, usuario_id INTEGER REFERENCES usuarios(id),
   fecha TEXT NOT NULL, detalle TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_ediciones_doc ON ediciones(doc_tipo, doc_id);
@@ -451,7 +458,9 @@ OBS_COMPRA = 70  # caracteres de la observación de cada línea de una compra
 TIPOS_DOC_COMPRA = {"FACTURA": "Factura", "BOLETA": "Boleta", "GUIA": "Guía de despacho"}
 
 
-def crear_compra(db, uid, d):
+def crear_compra(db, uid, d, bodega=CENTRAL, solo_punto_venta=False, nota="", cuando=None):
+    """bodega: CENTRAL o la tienda que compra desde su POS (solo_punto_venta: entonces solo insumos de punto de venta;
+    cuando: fecha y hora del POS para los movimientos)."""
     fecha = fecha_valida(d.get("fecha"))
     tipo_doc = d.get("tipo_documento")
     if tipo_doc not in TIPOS_DOC_COMPRA:
@@ -464,9 +473,12 @@ def crear_compra(db, uid, d):
     pct = iva_actual(db)
     neto = round(sum(i["cantidad"] * i["precio"] for i in items), 2)
     iva = round(neto * pct / 100, 2)
-    cur = db.execute("INSERT INTO compras(fecha,proveedor_id,tipo_documento,documento,iva_pct,neto,iva,total,obs,usuario_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    obs = txt(d.get("obs"), "La observación", False, OBS_COMPRA)
+    if nota:
+        obs = " · ".join(x for x in (nota, obs) if x)[:200]
+    cur = db.execute("INSERT INTO compras(fecha,proveedor_id,tipo_documento,documento,iva_pct,neto,iva,total,obs,usuario_id,bodega_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                      (fecha, prov, tipo_doc, txt(d.get("documento"), "El documento", False, 40), pct, neto, iva, round(neto + iva, 2),
-                      txt(d.get("obs"), "La observación", False, OBS_COMPRA), uid))
+                      obs, uid, bodega))
     cid = cur.lastrowid
     if tipo_doc == "GUIA" and not str(d.get("documento") or "").strip():
         # Guía recibida sin número: se asigna uno automático y único, "SN-" + correlativo de la compra
@@ -477,13 +489,15 @@ def crear_compra(db, uid, d):
         a = articulo(db, i["articulo_id"])
         if a["tipo"] != "INSUMO":
             raise ApiError(400, f"{a['nombre']} no es un insumo: solo los insumos se compran a proveedores.")
+        if solo_punto_venta and not scalar(db, "SELECT punto_venta FROM categorias WHERE id=?", a["categoria_id"]):
+            raise ApiError(400, f"{a['nombre']} no es un insumo de punto de venta: la tienda solo compra esos insumos.")
         db.execute("INSERT INTO compra_items(compra_id,articulo_id,cantidad,precio,obs) VALUES(?,?,?,?,?)", (cid, a["id"], i["cantidad"], i["precio"], i["obs"]))
         db.execute("INSERT INTO historial_precios(articulo_id,proveedor_id,compra_id,fecha,precio) VALUES(?,?,?,?,?)",
                    (a["id"], prov, cid, fecha, i["precio"]))
         actualizar_cpp(db, a["id"], i["cantidad"], i["precio"])
         ultimo = scalar(db, "SELECT precio FROM historial_precios WHERE articulo_id=? ORDER BY fecha DESC, id DESC LIMIT 1", a["id"])
         db.execute("UPDATE articulos SET precio=? WHERE id=?", (ultimo, a["id"]))
-        mover(db, a["id"], CENTRAL, i["cantidad"], "COMPRA", uid, fecha, "COMPRA", cid, ref, proveedor=prov, costo=i["precio"], obs=i["obs"])
+        mover(db, a["id"], bodega, i["cantidad"], "COMPRA", uid, cuando or fecha, "COMPRA", cid, ref, proveedor=prov, costo=i["precio"], obs=i["obs"])
     return cid
 
 
@@ -785,7 +799,7 @@ def editar_compra(db, uid, cid, d):
         delta = round(q1 - q0, 5)
         if delta:
             # bajar o quitar una línea saca ese stock de la central: si ya se usó, mover() lo impide (409)
-            mover(db, aid, CENTRAL, delta, "EDICION_COMPRA", uid, hoy, "COMPRA", cid, ref, proveedor=prov, costo=p1 if q1 else p0,
+            mover(db, aid, co.get("bodega_id") or CENTRAL, delta, "EDICION_COMPRA", uid, hoy, "COMPRA", cid, ref, proveedor=prov, costo=p1 if q1 else p0,
                   obs=cambio_linea(arts[aid], q0, p0, q1, p1))
         cambios.append(cambio_linea(arts[aid], q0, p0, q1, p1))
     for campo, antes, despues in (("fecha", co["fecha"], fecha), ("proveedor", co["proveedor_id"], prov),
@@ -1618,8 +1632,10 @@ def produccion_anular(c, i):
 
 # ---------------------------------------------------------------- compras
 
-SQL_COMPRA = """SELECT co.*, p.nombre proveedor, p.rut, u.nombre usuario, f.documento factura_doc, f.fecha factura_fecha
+SQL_COMPRA = """SELECT co.*, p.nombre proveedor, p.rut, u.nombre usuario, f.documento factura_doc, f.fecha factura_fecha,
+    COALESCE(tb.nombre, 'Bodega central') bodega
     FROM compras co JOIN proveedores p ON p.id=co.proveedor_id LEFT JOIN usuarios u ON u.id=co.usuario_id
+    LEFT JOIN tiendas tb ON tb.id=co.bodega_id AND co.bodega_id<>0
     LEFT JOIN compra_facturas f ON f.id=co.factura_id AND f.estado='VIGENTE'"""
 
 
@@ -3097,9 +3113,13 @@ def pos_movimientos(c):
     w, a = ["m.bodega_id=?", "substr(m.fecha,1,10) BETWEEN ? AND ?", "(ar.tipo='PRODUCTO' OR ar.desechable=1)"], [tid, d, h]
     if c.q.get("articulo_id"):
         w.append("m.articulo_id=?"); a.append(entero(c.q["articulo_id"], "el artículo"))
+    # unidad de receta de los insumos de punto de venta: el POS muestra los movimientos en ella (ej. -1 un, no -0,01 paq)
     return rows(c.db, f"""SELECT m.id, m.fecha, m.articulo_id, ar.codigo, ar.nombre, un.abreviatura unidad, m.tipo, m.cantidad, m.saldo,
-        m.referencia, m.obs, t.nombre otra_tienda, u.nombre usuario, m.doc_tipo, m.doc_id
+        m.referencia, m.obs, t.nombre otra_tienda, u.nombre usuario, m.doc_tipo, m.doc_id,
+        CASE WHEN COALESCE(ca.punto_venta,0)=1 THEN COALESCE(ur.abreviatura, un.abreviatura) ELSE un.abreviatura END unidad_receta,
+        CASE WHEN COALESCE(ca.punto_venta,0)=1 AND ar.unidad_receta_id IS NOT NULL THEN ar.factor_receta ELSE 1 END factor_receta
         FROM movimientos m JOIN articulos ar ON ar.id=m.articulo_id JOIN unidades un ON un.id=ar.unidad_id
+        LEFT JOIN categorias ca ON ca.id=ar.categoria_id LEFT JOIN unidades ur ON ur.id=ar.unidad_receta_id
         LEFT JOIN tiendas t ON t.id=m.tienda_destino_id LEFT JOIN usuarios u ON u.id=m.usuario_id
         WHERE {' AND '.join(w)} ORDER BY m.id DESC LIMIT 1000""", *a)
 
@@ -3354,6 +3374,194 @@ def pos_mermas_anular(c):
         registrar_edicion(c.db, None, "MERMA", mid, [f"Anulada en el POS por {txt(d.get('responsable'), 'El responsable', False, 100) or 'la tienda'}"
                                                      + (f": {motivo}" if motivo else "")])
     return {"ok": True}
+
+
+# ---- compras de la tienda registradas en el POS (solo insumos de punto de venta; entran al stock de la tienda)
+
+def pos_compras_de(db, tid, d, h):
+    compras = rows(db, SQL_COMPRA + " WHERE co.bodega_id=? AND co.fecha BETWEEN ? AND ? ORDER BY co.fecha DESC, co.id DESC LIMIT 300", tid, d, h)
+    for co in compras:
+        co["items"] = rows(db, """SELECT ci.articulo_id, a.codigo, a.nombre, u.abreviatura unidad, ci.cantidad, ci.precio, ci.obs
+            FROM compra_items ci JOIN articulos a ON a.id=ci.articulo_id JOIN unidades u ON u.id=a.unidad_id WHERE ci.compra_id=? ORDER BY a.nombre""", co["id"])
+    return compras
+
+
+@ruta("GET", "/api/pos/compras", publica=True)
+def pos_compras_lista(c):
+    """Proveedores, insumos de punto de venta que la tienda puede comprar (con su último precio) y sus compras del rango."""
+    pos_autorizar(c)
+    tid = pos_tienda(c.db, c.q.get("tienda_id"))
+    d, h = c.rango(30)
+    return {"proveedores": rows(c.db, "SELECT id, rut, nombre FROM proveedores WHERE activo=1 ORDER BY nombre"),
+            "articulos": rows(c.db, """SELECT a.id articulo_id, a.codigo, a.nombre, u.abreviatura unidad, a.precio, ca.nombre categoria,
+                COALESCE(s.cantidad,0) stock FROM articulos a JOIN unidades u ON u.id=a.unidad_id JOIN categorias ca ON ca.id=a.categoria_id
+                LEFT JOIN stock s ON s.articulo_id=a.id AND s.bodega_id=?
+                WHERE a.activo=1 AND a.tipo='INSUMO' AND ca.punto_venta=1 ORDER BY ca.nombre, a.nombre""", tid),
+            "tipos_documento": [{"id": k, "nombre": v} for k, v in TIPOS_DOC_COMPRA.items()], "iva_pct": iva_actual(c.db),
+            "compras": pos_compras_de(c.db, tid, d, h), "desde": d, "hasta": h}
+
+
+@ruta("POST", "/api/pos/compras", publica=True)
+def pos_compras_crear(c):
+    """Compra de insumos de punto de venta hecha por la tienda: entra al stock de la tienda. Idempotente por referencia."""
+    pos_autorizar(c)
+    d = c.body
+    ref = pos_referencia(d.get("referencia"))
+    previa = scalar(c.db, "SELECT compra_id FROM pos_compras WHERE referencia=?", ref)
+    if previa:
+        return {"ok": True, "repetido": True, "id": previa}
+    tid = pos_tienda(c.db, d.get("tienda_id"))
+    _, cuando = fecha_pos(d)
+    responsable = txt(d.get("responsable"), "El responsable", False, 100)
+    tienda = scalar(c.db, "SELECT nombre FROM tiendas WHERE id=?", tid)
+    cid = crear_compra(c.db, None, d, bodega=tid, solo_punto_venta=True,
+                       nota=f"POS {tienda}" + (f" · {responsable}" if responsable else ""),
+                       cuando=f"{fecha_valida(d.get('fecha'))} {cuando[11:]}" if len(cuando) > 10 else None)
+    c.db.execute("INSERT INTO pos_compras(referencia,compra_id) VALUES(?,?)", (ref, cid))
+    return {"ok": True, "id": cid}
+
+
+@ruta("POST", "/api/pos/compras/anular", publica=True)
+def pos_compras_anular(c):
+    """Anula una compra de la tienda: el stock vuelve a bajar en la tienda. Idempotente."""
+    pos_autorizar(c)
+    d = c.body
+    tid = pos_tienda(c.db, d.get("tienda_id"))
+    cid = entero(d.get("compra_id"), "la compra")
+    co = row(c.db, "SELECT * FROM compras WHERE id=? AND bodega_id=?", cid, tid)
+    if not co:
+        raise ApiError(404, "Compra no encontrada para esta tienda.")
+    if co["estado"] == "ANULADO":
+        return {"ok": True, "repetido": True}
+    f = row(c.db, "SELECT documento FROM compra_facturas WHERE id=? AND estado='VIGENTE'", co["factura_id"]) if co["factura_id"] else None
+    if f:
+        raise ApiError(409, f"Esta guía ya fue neteada con la factura {f['documento']} en el sistema de producción: allí se anula primero la factura.")
+    anular(c.db, None, "compras", "COMPRA", cid, cuando=fecha_hora_valida(d.get("fecha_hora")))
+    motivo = txt(d.get("motivo"), "El motivo", False, 200)
+    registrar_edicion(c.db, None, "COMPRA", cid, [f"Anulada en el POS por {txt(d.get('responsable'), 'El responsable', False, 100) or 'la tienda'}"
+                                                  + (f": {motivo}" if motivo else "")])
+    return {"ok": True}
+
+
+# ---- solicitudes de pedido de las tiendas a producción (productos terminados e insumos de punto de venta)
+# La tienda las crea en el POS; producción las ve (aviso en pantalla) con el stock de la bodega central, y las marca
+# en preparación, atendidas (idealmente con la guía de despacho) o rechazadas. La solicitud no mueve stock.
+
+ESTADOS_SOLICITUD = {"PENDIENTE": "Pendiente", "EN_PREPARACION": "En preparación", "ATENDIDA": "Atendida",
+                     "RECHAZADA": "Rechazada", "ANULADA": "Anulada por la tienda"}
+SQL_SOLICITABLE = "(a.tipo='PRODUCTO' OR (a.tipo='INSUMO' AND ca.punto_venta=1))"
+
+
+def solicitudes_de(db, where, *args, limite=300):
+    sols = rows(db, f"""SELECT s.*, t.nombre tienda, u.nombre actualizado_por_nombre FROM solicitudes s JOIN tiendas t ON t.id=s.tienda_id
+        LEFT JOIN usuarios u ON u.id=s.actualizado_por WHERE {where} ORDER BY s.id DESC LIMIT {int(limite)}""", *args)
+    for s in sols:
+        s["estado_nombre"] = ESTADOS_SOLICITUD.get(s["estado"], s["estado"])
+        s["items"] = rows(db, f"""SELECT si.articulo_id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad, ca.nombre categoria,
+            COALESCE(ca.punto_venta,0) punto_venta, si.cantidad, COALESCE(sc.cantidad,0) stock_central
+            FROM solicitud_items si JOIN articulos a ON a.id=si.articulo_id JOIN unidades u ON u.id=a.unidad_id
+            LEFT JOIN categorias ca ON ca.id=a.categoria_id LEFT JOIN stock sc ON sc.articulo_id=a.id AND sc.bodega_id={CENTRAL}
+            WHERE si.solicitud_id=? ORDER BY a.tipo DESC, ca.nombre, a.nombre""", s["id"])
+        s["faltan"] = sum(1 for i in s["items"] if i["stock_central"] < i["cantidad"] - 1e-9)
+    return sols
+
+
+@ruta("GET", "/api/pos/solicitudes", publica=True)
+def pos_solicitudes_lista(c):
+    """Lo que la tienda puede pedir (productos terminados e insumos de punto de venta) y sus solicitudes recientes."""
+    pos_autorizar(c)
+    tid = pos_tienda(c.db, c.q.get("tienda_id"))
+    desde = (hoy_d() - timedelta(days=60)).isoformat()
+    return {"articulos": rows(c.db, f"""SELECT a.id articulo_id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad, ca.nombre categoria,
+                CASE WHEN a.tipo='PRODUCTO' THEN 'Productos terminados' ELSE 'Insumos de punto de venta' END clase,
+                COALESCE(s.cantidad,0) stock FROM articulos a JOIN unidades u ON u.id=a.unidad_id JOIN categorias ca ON ca.id=a.categoria_id
+                LEFT JOIN stock s ON s.articulo_id=a.id AND s.bodega_id=?
+                WHERE a.activo=1 AND {SQL_SOLICITABLE} ORDER BY a.tipo DESC, ca.nombre, a.nombre""", tid),
+            "solicitudes": solicitudes_de(c.db, "s.tienda_id=? AND (substr(s.creado,1,10)>=? OR s.estado IN ('PENDIENTE','EN_PREPARACION'))", tid, desde)}
+
+
+@ruta("POST", "/api/pos/solicitudes", publica=True)
+def pos_solicitudes_crear(c):
+    """Solicitud de pedido de la tienda a producción. Idempotente por referencia. No mueve stock."""
+    pos_autorizar(c)
+    d = c.body
+    ref = pos_referencia(d.get("referencia"))
+    previa = scalar(c.db, "SELECT id FROM solicitudes WHERE referencia=?", ref)
+    if previa:
+        return {"ok": True, "repetido": True, "solicitud": solicitudes_de(c.db, "s.id=?", previa)[0]}
+    tid = pos_tienda(c.db, d.get("tienda_id"))
+    _, cuando = fecha_pos(d)
+    items = lineas(d.get("items"))
+    for i in items:
+        if not row(c.db, f"SELECT a.id FROM articulos a JOIN categorias ca ON ca.id=a.categoria_id WHERE a.id=? AND a.activo=1 AND {SQL_SOLICITABLE}", i["articulo_id"]):
+            raise ApiError(400, f"El artículo {i['articulo_id']} no se puede pedir: solo productos terminados e insumos de punto de venta.")
+    creado = cuando if len(cuando) > 10 else ahora_dt().strftime("%Y-%m-%d %H:%M:%S")
+    sid = c.db.execute("INSERT INTO solicitudes(tienda_id,creado,responsable,obs,referencia) VALUES(?,?,?,?,?)",
+                       (tid, creado, txt(d.get("responsable"), "El responsable", False, 100), txt(d.get("obs"), "La observación", False, 300), ref)).lastrowid
+    c.db.executemany("INSERT INTO solicitud_items(solicitud_id,articulo_id,cantidad) VALUES(?,?,?)", [(sid, i["articulo_id"], i["cantidad"]) for i in items])
+    return {"ok": True, "solicitud": solicitudes_de(c.db, "s.id=?", sid)[0]}
+
+
+@ruta("POST", "/api/pos/solicitudes/anular", publica=True)
+def pos_solicitudes_anular(c):
+    """La tienda anula una solicitud que producción aún no empieza a preparar."""
+    pos_autorizar(c)
+    d = c.body
+    tid = pos_tienda(c.db, d.get("tienda_id"))
+    s = row(c.db, "SELECT * FROM solicitudes WHERE id=? AND tienda_id=?", entero(d.get("solicitud_id"), "la solicitud"), tid)
+    if not s:
+        raise ApiError(404, "Solicitud no encontrada para esta tienda.")
+    if s["estado"] == "ANULADA":
+        return {"ok": True, "repetido": True}
+    if s["estado"] != "PENDIENTE":
+        raise ApiError(409, f"Producción ya la tiene como «{ESTADOS_SOLICITUD[s['estado']]}»: no se puede anular.")
+    motivo = txt(d.get("motivo"), "El motivo", False, 200)
+    c.db.execute("UPDATE solicitudes SET estado='ANULADA', respuesta=?, actualizado=? WHERE id=?",
+                 (f"Anulada en el POS{' por ' + txt(d.get('responsable'), 'El responsable', False, 100) if d.get('responsable') else ''}"
+                  + (f": {motivo}" if motivo else ""), ahora_dt().strftime("%Y-%m-%d %H:%M:%S"), s["id"]))
+    return {"ok": True}
+
+
+@ruta("GET", "/api/solicitudes", "despachos")
+def solicitudes_lista(c):
+    """Solicitudes de las tiendas: las abiertas (pendientes y en preparación) y las cerradas de los últimos 30 días."""
+    c.sin_tienda()
+    desde = (hoy_d() - timedelta(days=30)).isoformat()
+    return solicitudes_de(c.db, "s.estado IN ('PENDIENTE','EN_PREPARACION') OR substr(s.creado,1,10)>=?", desde, limite=500)
+
+
+@ruta("GET", "/api/solicitudes/pendientes", "despachos")
+def solicitudes_pendientes(c):
+    """Para el aviso en pantalla: cuántas solicitudes esperan respuesta y de qué tiendas."""
+    if c.user.get("tienda_id"):
+        return {"pendientes": 0, "tiendas": []}
+    r = rows(c.db, """SELECT t.nombre, COUNT(*) n, MAX(s.creado) ultima FROM solicitudes s JOIN tiendas t ON t.id=s.tienda_id
+        WHERE s.estado='PENDIENTE' GROUP BY t.id ORDER BY ultima DESC""")
+    return {"pendientes": sum(x["n"] for x in r), "tiendas": r, "ultima": max((x["ultima"] for x in r), default=None)}
+
+
+@ruta("POST", r"/api/solicitudes/(\d+)/estado", "despachos", 2)
+def solicitudes_estado(c, i):
+    c.sin_tienda()
+    s = row(c.db, "SELECT * FROM solicitudes WHERE id=?", int(i))
+    if not s:
+        raise ApiError(404, "Solicitud no encontrada.")
+    estado = c.body.get("estado")
+    if estado not in ("PENDIENTE", "EN_PREPARACION", "ATENDIDA", "RECHAZADA"):
+        raise ApiError(400, "Estado no válido.")
+    if s["estado"] == "ANULADA":
+        raise ApiError(409, "La tienda anuló esta solicitud.")
+    respuesta = txt(c.body.get("respuesta"), "La respuesta", estado == "RECHAZADA", 300)
+    despacho = c.body.get("despacho_id")
+    if despacho not in (None, ""):
+        despacho = entero(despacho, "la guía")
+        if not row(c.db, "SELECT id FROM despachos WHERE id=? AND tienda_id=?", despacho, s["tienda_id"]):
+            raise ApiError(400, "La guía no existe o es de otra tienda.")
+    else:
+        despacho = s["despacho_id"]
+    c.db.execute("UPDATE solicitudes SET estado=?, respuesta=?, actualizado=?, actualizado_por=?, despacho_id=? WHERE id=?",
+                 (estado, respuesta or s["respuesta"], ahora_dt().strftime("%Y-%m-%d %H:%M:%S"), c.uid, despacho, s["id"]))
+    return solicitudes_de(c.db, "s.id=?", s["id"])[0]
 
 
 @ruta("GET", "/api/mermas", "mermas")
@@ -4134,6 +4342,8 @@ def sembrar(db):
         db.execute("ALTER TABLE compras ADD COLUMN tipo_documento TEXT NOT NULL DEFAULT ''")
     if "factura_id" not in [col[1] for col in db.execute("PRAGMA table_info(compras)")]:  # guía de despacho neteada con su factura (compra_facturas)
         db.execute("ALTER TABLE compras ADD COLUMN factura_id INTEGER")
+    if "bodega_id" not in [col[1] for col in db.execute("PRAGMA table_info(compras)")]:  # 0 = central; una tienda = compra hecha en su POS
+        db.execute("ALTER TABLE compras ADD COLUMN bodega_id INTEGER NOT NULL DEFAULT 0")
     if "stock_modo" not in [col[1] for col in db.execute("PRAGMA table_info(fudo_tiendas)")]:  # SISTEMA: suma por API; MANUAL: se carga en el detalle del gasto en Fudo
         db.execute("ALTER TABLE fudo_tiendas ADD COLUMN stock_modo TEXT NOT NULL DEFAULT 'SISTEMA'")
     if "manual" not in [col[1] for col in db.execute("PRAGMA table_info(fudo_stock_envios)")]:

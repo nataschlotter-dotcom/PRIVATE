@@ -838,7 +838,73 @@ assert all("unidad_receta" in x and "factor_receta" in x for x in _pos.values())
 _st = {x["articulo_id"]: x for x in P("GET", f"/pos/stock?tienda_id={tienda}", token=clave)}
 assert (_st[_ipv["id"]]["unidad"], _st[_ipv["id"]]["unidad_receta"], _st[_ipv["id"]]["factor_receta"]) == ("kg", "g", 1000)
 assert (_st[_ida["id"]]["unidad_receta"], _st[_ida["id"]]["factor_receta"]) == ("kg", 1)
+_c = app.conectar()
+app.mover(_c, _ipv["id"], tienda, 2, "AJUSTE", None, "2026-11-04 09:00:00")  # 2 kg de café en la tienda
+_c.commit(); _c.close()
+_mv = [m for m in P("GET", f"/pos/movimientos?tienda_id={tienda}&desde=2026-11-04&hasta=2026-11-04", token=clave) if m["articulo_id"] == _ipv["id"]]
+assert _mv and (_mv[0]["cantidad"], _mv[0]["unidad"], _mv[0]["unidad_receta"], _mv[0]["factor_receta"]) == (2, "kg", "g", 1000)
+_c = app.conectar()
+_c.execute("DELETE FROM movimientos WHERE articulo_id=?", (_ipv["id"],))  # deja todo como estaba (y el artículo se puede borrar)
+_c.execute("DELETE FROM stock WHERE articulo_id=?", (_ipv["id"],))
+_c.commit(); _c.close()
 A("DELETE", f"/articulos/{_ipv['id']}"); A("DELETE", f"/articulos/{_ida['id']}")
+
+# ---- Compras de la tienda desde el POS: solo insumos de punto de venta, entran al stock de la tienda
+_bomb = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Bombillas prueba", "unidad_id": un, "desechable": True, "punto_venta": True, "categoria_id": cat_pv})["id"]
+_cpos = P("GET", f"/pos/compras?tienda_id={tienda}", token=clave)
+assert prov in [p["id"] for p in _cpos["proveedores"]] and _bomb in [a["articulo_id"] for a in _cpos["articulos"]]
+assert harina not in [a["articulo_id"] for a in _cpos["articulos"]]  # insumos de producción: no
+_compra = {"referencia": "POSCOM-test-1", "tienda_id": tienda, "proveedor_id": prov, "tipo_documento": "FACTURA", "documento": "F-77",
+           "fecha": "2026-11-05", "fecha_hora": "2026-11-05 11:20:00", "responsable": "Ana", "items": [{"articulo_id": _bomb, "cantidad": 3, "precio": 1500}]}
+P("POST", "/pos/compras", {**_compra, "referencia": "POSCOM-test-x", "items": [{"articulo_id": harina, "cantidad": 1, "precio": 10}]}, token=clave, esperado=400)
+_st0, _cen0 = stock(tienda).get(_bomb, 0), stock().get(_bomb, 0)
+_rc = P("POST", "/pos/compras", _compra, token=clave)
+assert P("POST", "/pos/compras", _compra, token=clave)["id"] == _rc["id"]  # repetido: no compra dos veces
+casi(stock(tienda)[_bomb], _st0 + 3); casi(stock().get(_bomb, 0), _cen0)  # entra a la tienda, no a la central
+_lc = [x for x in P("GET", f"/pos/compras?tienda_id={tienda}&desde=2026-11-01&hasta=2026-11-30", token=clave)["compras"] if x["id"] == _rc["id"]]
+assert _lc and _lc[0]["neto"] == 4500 and _lc[0]["items"][0]["cantidad"] == 3 and _lc[0]["bodega"] == "T1" and "POS T1 · Ana" in _lc[0]["obs"]
+assert next(x for x in A("GET", "/compras?desde=2026-11-01&hasta=2026-11-30") if x["id"] == _rc["id"])["bodega_id"] == tienda
+_mvc = [m for m in P("GET", f"/pos/movimientos?tienda_id={tienda}&desde=2026-11-05&hasta=2026-11-05", token=clave) if m["articulo_id"] == _bomb]
+assert _mvc and _mvc[0]["tipo"] == "COMPRA" and _mvc[0]["fecha"] == "2026-11-05 11:20:00"
+P("POST", "/pos/compras/anular", {"tienda_id": tienda2, "compra_id": _rc["id"]}, token=clave, esperado=404)  # otra tienda
+P("POST", "/pos/compras/anular", {"tienda_id": tienda, "compra_id": _rc["id"], "motivo": "duplicada", "responsable": "Ana"}, token=clave)
+casi(stock(tienda).get(_bomb, 0), _st0)
+assert P("POST", "/pos/compras/anular", {"tienda_id": tienda, "compra_id": _rc["id"]}, token=clave)["repetido"] is True
+
+# ---- Solicitudes de pedido de las tiendas a producción (con el stock de la bodega central)
+_sp = P("GET", f"/pos/solicitudes?tienda_id={tienda}", token=clave)
+_pedibles = {a["articulo_id"]: a for a in _sp["articulos"]}
+assert _bomb in _pedibles and harina not in _pedibles and _pedibles[_bomb]["clase"] == "Insumos de punto de venta"
+_prod = next(a for a, x in _pedibles.items() if x["tipo"] == "PRODUCTO")
+_sol = {"referencia": "POSSOL-test-1", "tienda_id": tienda, "responsable": "Ana", "obs": "para el sábado", "fecha_hora": "2026-11-06 09:00:00",
+        "items": [{"articulo_id": _prod, "cantidad": 2}, {"articulo_id": _bomb, "cantidad": 5}]}
+P("POST", "/pos/solicitudes", {**_sol, "referencia": "POSSOL-x", "items": [{"articulo_id": harina, "cantidad": 1}]}, token=clave, esperado=400)
+_s1 = P("POST", "/pos/solicitudes", _sol, token=clave)["solicitud"]
+assert P("POST", "/pos/solicitudes", _sol, token=clave)["solicitud"]["id"] == _s1["id"]  # repetida: una sola
+assert _s1["estado"] == "PENDIENTE" and _s1["creado"] == "2026-11-06 09:00:00" and len(_s1["items"]) == 2
+_pend = A("GET", "/solicitudes/pendientes")
+assert _pend["pendientes"] >= 1 and any(t["nombre"] == "T1" for t in _pend["tiendas"])
+_vista = next(s for s in A("GET", "/solicitudes") if s["id"] == _s1["id"])
+_it = {i["articulo_id"]: i for i in _vista["items"]}
+casi(_it[_prod]["stock_central"], stock().get(_prod, 0)); casi(_it[_bomb]["stock_central"], stock().get(_bomb, 0))
+assert _vista["faltan"] == sum(1 for i in _vista["items"] if i["stock_central"] < i["cantidad"])
+A("POST", f"/solicitudes/{_s1['id']}/estado", {"estado": "RECHAZADA"}, 400)  # rechazar pide motivo
+assert A("POST", f"/solicitudes/{_s1['id']}/estado", {"estado": "EN_PREPARACION", "respuesta": "Sale mañana"})["estado"] == "EN_PREPARACION"
+P("POST", "/pos/solicitudes/anular", {"tienda_id": tienda, "solicitud_id": _s1["id"]}, token=clave, esperado=409)  # ya en preparación
+_en_pos = next(s for s in P("GET", f"/pos/solicitudes?tienda_id={tienda}", token=clave)["solicitudes"] if s["id"] == _s1["id"])
+assert (_en_pos["estado"], _en_pos["respuesta"]) == ("EN_PREPARACION", "Sale mañana")
+assert A("POST", f"/solicitudes/{_s1['id']}/estado", {"estado": "ATENDIDA"})["estado"] == "ATENDIDA"
+_s2 = P("POST", "/pos/solicitudes", {**_sol, "referencia": "POSSOL-test-2"}, token=clave)["solicitud"]
+P("POST", "/pos/solicitudes/anular", {"tienda_id": tienda, "solicitud_id": _s2["id"], "motivo": "me equivoqué"}, token=clave)
+assert next(s for s in A("GET", "/solicitudes") if s["id"] == _s2["id"])["estado"] == "ANULADA"
+A("POST", f"/solicitudes/{_s2['id']}/estado", {"estado": "ATENDIDA"}, 409)  # anulada por la tienda
+assert all(s["id"] not in (_s1["id"], _s2["id"]) for s in A("GET", "/solicitudes") if s["estado"] == "PENDIENTE")
+_c = app.conectar()
+_c.execute("DELETE FROM solicitudes"); _c.execute("DELETE FROM movimientos WHERE articulo_id=?", (_bomb,)); _c.execute("DELETE FROM stock WHERE articulo_id=?", (_bomb,))
+_c.execute("DELETE FROM historial_precios WHERE articulo_id=?", (_bomb,)); _c.execute("DELETE FROM compra_items WHERE articulo_id=?", (_bomb,))
+_c.execute("DELETE FROM ediciones WHERE doc_tipo='COMPRA' AND doc_id=?", (_rc["id"],)); _c.execute("DELETE FROM pos_compras"); _c.execute("DELETE FROM compras WHERE id=?", (_rc["id"],))
+_c.commit(); _c.close()
+A("DELETE", f"/articulos/{_bomb}")
 st = stock(tienda)
 con_stock = next(aid for aid, q in st.items() if q >= 2 and aid in arts_pos)
 otro = next((aid for aid in arts_pos if aid != con_stock), None)

@@ -23,7 +23,7 @@ const NAV = [
   ['Tiendas', [['tiendas', 'Tiendas'], ['bodegas', 'Bodegas']]],
   ['Artículos', [['articulos', 'Productos e insumos'], ['inventario', 'Toma de inventario'], ['historial', 'Historial'], ['mermas', 'Mermas']]],
   ['Producción', [['recetas', 'Recetas'], ['produccion', 'Producción']]],
-  ['Logística', [['despachos', 'Despachos a tiendas']]],
+  ['Logística', [['solicitudes', 'Solicitudes de tiendas', ['despachos']], ['despachos', 'Despachos a tiendas']]],
   ['Gestión', [['reportes', 'Reportes'], ['informes', 'Informes', ['reportes']]]],
   ['Administración', [['stock', 'Actualizar stock'], ['fudo', 'Integración Fudo', ['config']], ['usuarios', 'Usuarios y perfiles'], ['config', 'Configuración'], ['mantenimiento', 'Mantenimiento', ['config']]]],
 ];
@@ -466,7 +466,7 @@ function pantallaAcceso() {
 
 function marco() {
   const nav = NAV.map(([g, items]) => {
-    const vis = items.filter(([m, , alt]) => (alt || [m]).some(x => can(x)) && (m !== 'fudo' || S.fudo));
+    const vis = items.filter(([m, , alt]) => (alt || [m]).some(x => can(x)) && (m !== 'fudo' || S.fudo) && (m !== 'solicitudes' || !S.usuario.tienda_id));
     return vis.length ? `${g ? `<h4>${esc(g)}</h4>` : ''}${vis.map(([m, t]) => `<a href="#/${m}" data-m="${m}">${esc(t)}</a>`).join('')}` : '';
   }).join('');
   const u = S.usuario;
@@ -475,8 +475,10 @@ function marco() {
     <small>Sistema de producción y logística</small></div></div><nav class="nav" aria-label="Módulos">${nav}</nav>
     <div class="cuenta">${esc(u.nombre)}<small>${esc(u.perfil)}${u.tienda ? ' · ' + esc(u.tienda) : ''}</small>
     <div class="enlaces"><button type="button" id="mi-clave">Cambiar contraseña</button><button type="button" id="salir">Salir</button></div></div></aside>
-  <main class="principal" id="vista"></main></div>`;
+  <main class="principal" id="vista"></main></div>
+  <div class="aviso-solicitudes" id="aviso-sol" role="status" aria-live="polite" hidden></div>`;
   $('#abrir-menu').addEventListener('click', () => $('#lateral').classList.toggle('abierto'));
+  vigilarSolicitudes();
   $('#salir').addEventListener('click', async () => { await api('POST', '/logout', {}); S.usuario = null; iniciar(); });
   $('#mi-clave').addEventListener('click', () => formulario('Cambiar contraseña', [
     { k: 'actual', t: 'Contraseña actual', tipo: 'password', todo: 1, auto: 'current-password' },
@@ -538,6 +540,7 @@ Vistas.compras = async v => {
       anular: r => confirmar('Anular compra', `Se revertirá el stock de la compra #${r.id}. Solo es posible si el stock aún está disponible.`, async () => { await api('POST', `/compras/${r.id}/anular`, {}); aviso('Compra anulada.'); render(); }, 'Anular compra'),
     }, cols: [
       { t: 'N°', v: r => r.id }, { t: 'Fecha', v: r => r.fecha, h: r => fFecha(r.fecha) }, { t: 'Proveedor', v: r => r.proveedor }, { t: 'RUT', v: r => r.rut }, { t: 'Tipo', v: r => TIPOS_DOC[r.tipo_documento] || '—' }, { t: 'Documento', v: r => r.documento },
+      { t: 'Bodega', v: r => r.bodega || 'Bodega central', h: r => r.bodega_id ? `${esc(r.bodega)} ${etq('POS')}` : esc(r.bodega || 'Bodega central') },
       { t: 'Neto', n: 1, v: r => r.neto, h: r => fPeso(r.neto) }, { t: 'IVA', n: 1, v: r => r.iva, h: r => fPeso(r.iva) }, { t: 'Total', n: 1, v: r => r.total, h: r => fPeso(r.total) },
       { t: 'Estado', v: r => r.estado, h: r => r.estado === 'ANULADO' ? etq('Anulada', 'mal') : etq('Vigente', 'bien') },
       { t: 'Factura', v: r => r.tipo_documento !== 'GUIA' || r.estado === 'ANULADO' ? '' : r.factura_doc ? 'Factura ' + r.factura_doc : 'Pendiente de factura',
@@ -1648,16 +1651,19 @@ Vistas.despachos = async v => {
 // Una guía se puede editar si está vigente, no fue recibida en el POS y no está en Fudo (gasto ni stock)
 const puedeEditarGuia = g => g.estado === 'VIGENTE' && g.recepcion !== 'RECIBIDA' && !['ENVIADO', 'ENVIANDO', 'REVISAR'].includes(g.fudo_estado)
   && (!g.fudo_stock_estado || g.fudo_stock_estado === 'REVERTIDO') && can('despachos', 2) && puede('editar_despachos') && !S.usuario.tienda_id;
-async function formularioGuia(g = null) {
+async function formularioGuia(g = null, sol = null) {
   // g = guía existente: se edita (cantidades, precios, líneas y datos de transporte; la tienda no cambia)
+  // sol = solicitud de una tienda: la guía nueva parte con su tienda y lo pedido; al emitirla, la solicitud queda atendida
   if (!g?.id || !Array.isArray(g.items)) g = null;  // cualquier otra cosa (ej. el evento de un clic) es una guía nueva
+  if (!sol?.id || !Array.isArray(sol.items)) sol = null;
   const central = await api('GET', '/stock/central');
   const stock = Object.fromEntries(central.map(a => [a.articulo_id, a.cantidad]));
   if (g) for (const i of g.items) stock[i.articulo_id] = (stock[i.articulo_id] || 0) + i.cantidad;  // lo de esta guía también está disponible
   const num = g ? String(g.id).padStart(6, '0') : '';
   const pct = g ? g.iva_pct : S.cat.iva;
   const m = modal(g ? `Editar guía ${num}` : 'Nueva guía de despacho', `<form novalidate>${g ? `<p class="nota">Cambia cantidades o precios, quita o agrega líneas. La diferencia sale de la bodega central o vuelve a ella${g.recepcion === 'EN_CAMINO' ? ' (la guía va en camino: la tienda recibirá lo nuevo)' : ' y se ajusta el stock de la tienda'}.</p>` : ''}
-    <div class="campos"><label class="campo"><span>Tienda de destino</span><select name="tienda_id" ${g ? 'disabled' : ''}>${opciones(S.cat.tiendas.filter(t => t.activo || (g && t.id === g.tienda_id)), g?.tienda_id ?? '', 'Selecciona…')}</select></label>
+    ${sol ? `<p class="nota">Guía para la solicitud N° ${sol.id} de ${esc(sol.tienda)}: parte con lo pedido, hasta lo que hay en la bodega central (lo que no tiene stock no se incluye). Revisa las cantidades. Al emitirla, la solicitud queda <b>atendida</b>.</p>` : ''}
+    <div class="campos"><label class="campo"><span>Tienda de destino</span><select name="tienda_id" ${g || sol ? 'disabled' : ''}>${opciones(S.cat.tiendas.filter(t => t.activo || (g && t.id === g.tienda_id)), g?.tienda_id ?? sol?.tienda_id ?? '', 'Selecciona…')}</select></label>
     <label class="campo"><span>Fecha</span><input type="date" name="fecha" value="${g?.fecha ?? hoy()}"></label><label class="campo"><span>Transportista</span><input name="transportista" value="${esc(g?.transportista ?? '')}"></label><label class="campo"><span>Patente</span><input name="patente" value="${esc(g?.patente ?? '')}"></label></div>
     <h3 style="font-size:14px;margin:14px 0 6px">Detalle</h3><div id="lin"></div><div class="totales" id="tot"></div>
     <label class="campo" style="margin-top:8px"><span>Observación</span><input name="obs" value="${esc(g?.obs ?? '')}"></label><div class="error" hidden></div>
@@ -1667,7 +1673,10 @@ async function formularioGuia(g = null) {
   const tot = () => { const n = ed ? ed.neto() : 0, i = n * pct / 100; $('#tot', m.el).innerHTML = `<div><span>Neto</span><span>${fPeso(n)}</span></div><div><span>IVA ${fNum(pct, 0, 2)}%</span><span>${fPeso(i)}</span></div><div class="total"><span>Total</span><span>${fPeso(n + i)}</span></div>${g ? `<div><span class="tenue">Total anterior</span><span class="tenue">${fPeso(g.total)}</span></div>` : ''}`; };
   const despachables = S.cat.articulos.filter(a => a.tipo === 'PRODUCTO' || a.desechable);
   ed = editorLineas($('#lin', m.el), { articulos: despachables, stock, precio: 'Precio', alCambiar: tot, editaPrecio: !!g,
-    valores: g ? g.items.map(i => ({ articulo_id: i.articulo_id, cantidad: i.cantidad, precio: i.precio })) : [],
+    valores: g ? g.items.map(i => ({ articulo_id: i.articulo_id, cantidad: i.cantidad, precio: i.precio }))
+      // de lo pedido, lo que hay en la central (hasta lo pedido); lo que no tiene stock queda fuera
+      : sol ? sol.items.filter(i => despachables.some(a => a.id === i.articulo_id) && (stock[i.articulo_id] || 0) > 0)
+        .map(i => ({ articulo_id: i.articulo_id, cantidad: Math.min(i.cantidad, stock[i.articulo_id]) })) : [],
     grupos: [...new Set(despachables.sort((x, y) => (x.desechable - y.desechable) || (x.punto_venta - y.punto_venta) || x.categoria.localeCompare(y.categoria)).map(grupoDespacho))].map(nombre => ({ nombre, filtro: a => grupoDespacho(a) === nombre })) });
   tot();
   const f = $('form', m.el);
@@ -1681,7 +1690,13 @@ async function formularioGuia(g = null) {
     }
     const r = await api('POST', '/despachos', { tienda_id: f.tienda_id.value, ...datos });
     const t = S.cat.tiendas.find(x => String(x.id) === String(f.tienda_id.value));
-    aviso(t && t.recibe_pos ? 'Guía emitida: va en camino; entra al stock de la tienda cuando la reciban en el POS.' : 'Guía emitida: stock de la tienda actualizado.');
+    let extra = '';
+    if (sol) {
+      try { await api('POST', `/solicitudes/${sol.id}/estado`, { estado: 'ATENDIDA', despacho_id: r.id, respuesta: `Guía de despacho ${String(r.id).padStart(6, '0')}` }); extra = ` Solicitud N° ${sol.id} atendida.`; }
+      catch (x) { extra = ` No se pudo marcar la solicitud como atendida: ${x.message}`; }
+      vigilarSolicitudes();
+    }
+    aviso((t && t.recibe_pos ? 'Guía emitida: va en camino; entra al stock de la tienda cuando la reciban en el POS.' : 'Guía emitida: stock de la tienda actualizado.') + extra);
     render(); verGuia(r.id);
   });
 }
@@ -2224,7 +2239,75 @@ Vistas.mantenimiento = async v => {
   tabla(h.lastElementChild, { filas: hist, csv: 'mantenimiento', vacio: 'Aún no hay cambios de unidad.', cols: [
     { t: 'Fecha', v: r => r.fecha, h: r => fFecha(r.fecha) }, { t: 'Artículo', v: r => `${r.codigo} · ${r.nombre}` }, { t: 'Cambio', v: r => r.detalle }, { t: 'Usuario', v: r => r.usuario }] });
 };
-const PERMISO_RUTA = { compras: ['compras', 'proveedores'], fudo: ['config'], informes: ['reportes'], mantenimiento: ['config'] };
+/* ---------- Solicitudes de pedido de las tiendas (las crean en el POS) ---------- */
+const ESTADO_SOL = { PENDIENTE: ['Pendiente', 'alerta'], EN_PREPARACION: ['En preparación', 'dorada'], ATENDIDA: ['Atendida', 'bien'], RECHAZADA: ['Rechazada', 'mal'], ANULADA: ['Anulada por la tienda', ''] };
+let filtroSol = 'abiertas';
+Vistas.solicitudes = async v => {
+  const todas = await api('GET', '/solicitudes');
+  const edita = can('despachos', 2);
+  const abiertas = todas.filter(s => s.estado === 'PENDIENTE' || s.estado === 'EN_PREPARACION');
+  const lista = filtroSol === 'abiertas' ? abiertas : todas;
+  v.innerHTML = cabecera('Solicitudes de tiendas', 'Pedidos de productos terminados e insumos de punto de venta que las tiendas hacen desde el POS. Se muestra el stock de la bodega central de cada artículo.');
+  v.append(pestanas([['abiertas', `Por atender (${abiertas.length})`], ['todas', 'Todas (últimos 30 días)']], filtroSol, k => { filtroSol = k; render(); }));
+  const caja = v.appendChild(document.createElement('div'));
+  caja.innerHTML = lista.length ? lista.map(s => {
+    const [en, ec] = ESTADO_SOL[s.estado] || [s.estado, ''];
+    return `<section class="tarjeta solicitud" data-s="${s.id}"><div class="sol-cab"><div><h2>Solicitud N° ${s.id} · ${esc(s.tienda)}</h2>
+      <p class="tenue">${fFecha(s.creado)}${s.responsable ? ' · pidió ' + esc(s.responsable) : ''}${s.actualizado && s.estado !== 'PENDIENTE' ? ` · ${esc(en).toLowerCase()} ${fFecha(s.actualizado)}${s.actualizado_por_nombre ? ' por ' + esc(s.actualizado_por_nombre) : ''}` : ''}</p></div>
+      <div>${etq(en, ec)}${s.faltan && (s.estado === 'PENDIENTE' || s.estado === 'EN_PREPARACION') ? ' ' + etq(`${s.faltan} sin stock suficiente`, 'mal') : ''}</div></div>
+      ${s.obs ? `<p class="nota"><b>Observación de la tienda:</b> ${esc(s.obs)}</p>` : ''}
+      ${s.respuesta ? `<p class="nota"><b>Respuesta:</b> ${esc(s.respuesta)}</p>` : ''}
+      <div class="tabla-marco"><table><thead><tr><th>Artículo</th><th>Clase</th><th class="n">Pedido</th><th class="n">Stock bodega central</th><th>Unidad</th></tr></thead><tbody>
+      ${s.items.map(i => { const falta = i.stock_central < i.cantidad - 1e-9; return `<tr><td>${esc(i.codigo)} · ${esc(i.nombre)}</td><td class="tenue">${i.tipo === 'PRODUCTO' ? 'Producto terminado' : 'Insumo punto de venta'} · ${esc(i.categoria || '')}</td>
+        <td class="n"><b>${fCant(i.cantidad)}</b></td><td class="n ${falta ? 'neg' : ''}">${fCant(i.stock_central)}${falta ? ` ${etq(i.stock_central <= 0 ? 'Sin stock' : 'No alcanza', 'mal')}` : ''}</td><td>${esc(i.unidad)}</td></tr>`; }).join('')}
+      </tbody></table></div>
+      ${edita && (s.estado === 'PENDIENTE' || s.estado === 'EN_PREPARACION') ? `<div class="acciones" style="margin-top:10px">
+        <button type="button" class="btn primario" data-guia="${s.id}">Crear guía de despacho</button>
+        ${s.estado === 'PENDIENTE' ? `<button type="button" class="btn" data-est="EN_PREPARACION" data-id="${s.id}">Marcar en preparación</button>` : ''}
+        <button type="button" class="btn" data-est="ATENDIDA" data-id="${s.id}">Marcar atendida</button>
+        <button type="button" class="btn peligro" data-est="RECHAZADA" data-id="${s.id}">Rechazar</button></div>`
+      : s.despacho_id ? `<p class="tenue" style="margin-top:8px">Atendida con la guía ${String(s.despacho_id).padStart(6, '0')}.</p>` : ''}</section>`;
+  }).join('') : `<div class="tarjeta vacio">${filtroSol === 'abiertas' ? 'No hay solicitudes por atender.' : 'No hay solicitudes en los últimos 30 días.'}</div>`;
+  const sol = id => todas.find(s => s.id === Number(id));
+  $$('[data-guia]', caja).forEach(b => b.addEventListener('click', () => formularioGuia(null, sol(b.dataset.guia))));
+  $$('[data-est]', caja).forEach(b => b.addEventListener('click', () => {
+    const s = sol(b.dataset.id), est = b.dataset.est, [nombre] = ESTADO_SOL[est];
+    formulario(`${nombre === 'Rechazada' ? 'Rechazar' : 'Marcar ' + nombre.toLowerCase()} · solicitud N° ${s.id}`, [
+      { k: 'respuesta', t: est === 'RECHAZADA' ? 'Motivo del rechazo (lo verá la tienda)' : 'Mensaje para la tienda (opcional)', tipo: 'area', todo: 1, filas: 2 }],
+    {}, async d => {
+      await api('POST', `/solicitudes/${s.id}/estado`, { estado: est, respuesta: d.respuesta });
+      aviso(`Solicitud N° ${s.id}: ${nombre.toLowerCase()}.`); vigilarSolicitudes(); render();
+    }, est === 'RECHAZADA' ? 'Rechazar' : 'Guardar');
+  }));
+};
+
+/* Aviso en pantalla: cuántas solicitudes de tiendas esperan respuesta (se revisa cada minuto mientras la página está abierta) */
+let vigilaSol = null, ultimaSolVista = null;
+async function vigilarSolicitudes() {
+  clearTimeout(vigilaSol);
+  const caja = $('#aviso-sol');
+  if (!caja || !S.usuario) return;
+  if (!can('despachos') || S.usuario.tienda_id) { caja.hidden = true; return; }
+  try {
+    const r = await api('GET', '/solicitudes/pendientes');
+    const link = $('.nav a[data-m="solicitudes"]');
+    if (link) link.innerHTML = `Solicitudes de tiendas${r.pendientes ? ` <span class="insignia">${r.pendientes}</span>` : ''}`;
+    // oculto si no hay pendientes, si ya se está en la pantalla, o si se cerró el aviso y no ha llegado ninguna nueva
+    if (!r.pendientes || location.hash === '#/solicitudes' || r.ultima === ultimaSolVista) { caja.hidden = true; }
+    else {
+      caja.innerHTML = `<span class="aviso-sol-icono" aria-hidden="true">🔔</span><div><b>${r.pendientes === 1 ? 'Hay 1 solicitud de pedido' : `Hay ${r.pendientes} solicitudes de pedido`} de tiendas por atender</b>
+        <small>${r.tiendas.map(t => `${esc(t.nombre)} (${t.n})`).join(' · ')}</small></div>
+        <a class="btn primario mini" href="#/solicitudes">Ver solicitudes</a><button type="button" class="cerrar" aria-label="Ocultar aviso">×</button>`;
+      caja.hidden = false;
+      $('.cerrar', caja).onclick = () => { caja.hidden = true; ultimaSolVista = r.ultima; };
+      $('a', caja).onclick = () => { caja.hidden = true; ultimaSolVista = r.ultima; };
+    }
+  } catch (x) { /* sin conexión: se vuelve a intentar */ }
+  vigilaSol = setTimeout(vigilarSolicitudes, 60000);
+}
+addEventListener('hashchange', () => { if (location.hash === '#/solicitudes') $('#aviso-sol')?.setAttribute('hidden', ''); });
+
+const PERMISO_RUTA = { compras: ['compras', 'proveedores'], fudo: ['config'], informes: ['reportes'], mantenimiento: ['config'], solicitudes: ['despachos'] };
 let turno = 0;
 function primeraRuta() {
   for (const [, items] of NAV) for (const [m, , alt] of items) if ((alt || [m]).some(x => can(x))) return m;

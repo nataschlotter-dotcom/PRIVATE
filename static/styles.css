@@ -290,3 +290,18 @@ body:not(:has(#lateral)) #ay-boton, body:not(:has(#lateral)) .ay-panel { display
 @media print { #ay-boton, .ay-panel { display: none !important; } }
 .inf-totales { margin-top: 8px; font-size: 13px; color: var(--tinta-2); }
 .ediciones { margin-top: 12px; padding: 8px 12px; background: var(--suave); border-radius: 6px; font-size: 13px; } .ediciones ul { margin: 4px 0 0; padding-left: 18px; } .ediciones li { margin-bottom: 3px; }
+
+/* Solicitudes de pedido de las tiendas: aviso fijo arriba a la derecha y número en el menú */
+.aviso-solicitudes { position: fixed; top: 14px; right: 16px; z-index: 60; display: flex; align-items: center; gap: 12px; max-width: min(520px, calc(100vw - 32px));
+  background: #fff4e0; color: #5b3a00; border: 1px solid #e8b75a; border-left: 6px solid #d98a00; border-radius: 10px; padding: 10px 12px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.aviso-solicitudes[hidden] { display: none; }
+.aviso-solicitudes div { flex: 1; min-width: 0; }
+.aviso-solicitudes b { display: block; }
+.aviso-solicitudes small { display: block; color: #7a5a1e; margin-top: 2px; }
+.aviso-solicitudes .cerrar { background: none; border: 0; font-size: 20px; line-height: 1; cursor: pointer; color: #7a5a1e; padding: 2px 4px; }
+.aviso-sol-icono { font-size: 22px; }
+.nav .insignia { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 6px; border-radius: 10px; background: #d98a00; color: #fff; font-size: 12px; font-weight: 700; text-align: center; }
+.solicitud .sol-cab { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 8px; }
+.solicitud .sol-cab h2 { margin: 0; }
+.solicitud .sol-cab p { margin: 2px 0 0; }
+@media (max-width: 700px) { .aviso-solicitudes { top: auto; bottom: 12px; right: 12px; left: 12px; max-width: none; } }
