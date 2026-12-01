@@ -835,6 +835,9 @@ _pos = {x["id"]: x for x in P("GET", "/pos/articulos", token=clave)}
 assert (_pos[_ipv["id"]]["unidad"], _pos[_ipv["id"]]["unidad_receta"], _pos[_ipv["id"]]["factor_receta"]) == ("kg", "g", 1000)
 assert (_pos[_ida["id"]]["unidad_receta"], _pos[_ida["id"]]["factor_receta"]) == ("kg", 1)  # desechable común: sin conversión
 assert all("unidad_receta" in x and "factor_receta" in x for x in _pos.values())
+_st = {x["articulo_id"]: x for x in P("GET", f"/pos/stock?tienda_id={tienda}", token=clave)}
+assert (_st[_ipv["id"]]["unidad"], _st[_ipv["id"]]["unidad_receta"], _st[_ipv["id"]]["factor_receta"]) == ("kg", "g", 1000)
+assert (_st[_ida["id"]]["unidad_receta"], _st[_ida["id"]]["factor_receta"]) == ("kg", 1)
 A("DELETE", f"/articulos/{_ipv['id']}"); A("DELETE", f"/articulos/{_ida['id']}")
 st = stock(tienda)
 con_stock = next(aid for aid, q in st.items() if q >= 2 and aid in arts_pos)

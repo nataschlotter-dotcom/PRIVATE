@@ -3014,9 +3014,13 @@ def pos_tienda(db, valor):
 def pos_stock(c):
     pos_autorizar(c)
     tid = pos_tienda(c.db, c.q.get("tienda_id"))
-    return rows(c.db, """SELECT a.id articulo_id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad, COALESCE(s.cantidad,0) cantidad, a.stock_minimo,
-        COALESCE(cat.nombre, '') categoria
-        FROM articulos a JOIN unidades u ON u.id=a.unidad_id LEFT JOIN categorias cat ON cat.id=a.categoria_id
+    # unidad de receta de los insumos de punto de venta: el POS cuenta su inventario y muestra su stock en ella
+    # (la cantidad y el stock mínimo van siempre en la unidad del artículo; 1 unidad = factor_receta unidades de receta)
+    return rows(c.db, f"""SELECT a.id articulo_id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad, COALESCE(s.cantidad,0) cantidad, a.stock_minimo,
+        COALESCE(cat.nombre, '') categoria,
+        CASE WHEN COALESCE(cat.punto_venta,0)=1 THEN COALESCE(ur.abreviatura, u.abreviatura) ELSE u.abreviatura END unidad_receta,
+        CASE WHEN COALESCE(cat.punto_venta,0)=1 AND a.unidad_receta_id IS NOT NULL THEN a.factor_receta ELSE 1 END factor_receta
+        FROM articulos a JOIN unidades u ON u.id=a.unidad_id LEFT JOIN categorias cat ON cat.id=a.categoria_id {JOIN_UNI_RECETA}
         LEFT JOIN stock s ON s.articulo_id=a.id AND s.bodega_id=?
         WHERE a.activo=1 AND (a.tipo='PRODUCTO' OR a.desechable=1) ORDER BY a.nombre""", tid)
 
