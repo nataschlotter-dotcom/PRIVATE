@@ -987,7 +987,8 @@ Vistas.articulos = async v => {
     const inicial = r || { tipo: despachable ? 'INSUMO' : tabArt, desechable: despachable };
     const esPuntoVenta = tabArt === 'PUNTO_VENTA';
     const categorias = S.cat.categorias.filter(x => inicial.tipo === 'INSUMO' ? !x.de_productos && !!x.punto_venta === esPuntoVenta : !!x.de_productos);
-    const ingrediente = tabArt === 'INSUMO' || tabArt === 'SUBPRODUCTO';  // solo los ingredientes pueden ir en otra unidad en las recetas
+    // otra unidad en las recetas: los ingredientes de producción y los insumos de punto de venta (sus recetas están en el POS)
+    const ingrediente = tabArt === 'INSUMO' || tabArt === 'SUBPRODUCTO' || tabArt === 'PUNTO_VENTA';
     const m = formulario(r ? `Editar artículo ${r.codigo}` : 'Nuevo artículo', [
       { k: 'nombre', t: 'Nombre', todo: 1, ayuda: r ? '' : 'El código se asigna automáticamente al guardar.' },
       { k: 'categoria_id', t: 'Clasificación o categoría', tipo: 'select', op: categorias, vacio: 'Selecciona…' },

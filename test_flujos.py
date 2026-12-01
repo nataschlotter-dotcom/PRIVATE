@@ -825,6 +825,17 @@ assert tienda in [t["id"] for t in P("GET", "/pos/tiendas", token=clave)]
 arts_pos = {x["id"]: x for x in P("GET", "/pos/articulos", token=clave)}
 assert vaso in arts_pos and harina not in arts_pos
 assert all(isinstance(x["costo"], (int, float)) and x["costo"] >= 0 for x in arts_pos.values())  # costo para el CMV del POS
+# Unidad de receta: solo los insumos de punto de venta la envían al POS (café en kg, recetas del POS en g)
+_g = next(u["id"] for u in cat["unidades"] if u["abreviatura"] == "g")
+_ipv = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Café PV prueba", "unidad_id": kg, "desechable": True, "punto_venta": True,
+                                 "categoria_id": cat_pv, "unidad_receta_id": _g, "factor_receta": 1000})
+_ida = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Bolsa prueba", "unidad_id": kg, "desechable": True, "punto_venta": False,
+                                 "categoria_id": cat_comun, "unidad_receta_id": _g, "factor_receta": 1000})
+_pos = {x["id"]: x for x in P("GET", "/pos/articulos", token=clave)}
+assert (_pos[_ipv["id"]]["unidad"], _pos[_ipv["id"]]["unidad_receta"], _pos[_ipv["id"]]["factor_receta"]) == ("kg", "g", 1000)
+assert (_pos[_ida["id"]]["unidad_receta"], _pos[_ida["id"]]["factor_receta"]) == ("kg", 1)  # desechable común: sin conversión
+assert all("unidad_receta" in x and "factor_receta" in x for x in _pos.values())
+A("DELETE", f"/articulos/{_ipv['id']}"); A("DELETE", f"/articulos/{_ida['id']}")
 st = stock(tienda)
 con_stock = next(aid for aid, q in st.items() if q >= 2 and aid in arts_pos)
 otro = next((aid for aid in arts_pos if aid != con_stock), None)

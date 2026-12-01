@@ -1334,10 +1334,13 @@ def datos_articulo(db, d, codigo=None):
 
 def datos_unidad_receta(db, d, v):
     """(unidad_receta_id, factor_receta) a partir del cuerpo y de los datos ya validados del artículo (v).
-    Solo los ingredientes (insumos de receta y subproductos) usan otra unidad en las recetas."""
+    Usan otra unidad en las recetas los ingredientes (insumos de receta y subproductos) y los insumos de punto de venta
+    (en las recetas del POS); los productos y los desechables no."""
     tipo, desechable, unidad_id = v[0], v[1], v[3]
     urid = d.get("unidad_receta_id")
-    if urid in (None, "", 0, "0") or tipo == "PRODUCTO" or desechable:
+    # los insumos de punto de venta (desechables de una categoría de punto de venta) sí la usan: es la unidad de las recetas del POS
+    punto_venta = bool(scalar(db, "SELECT punto_venta FROM categorias WHERE id=?", v[2]))
+    if urid in (None, "", 0, "0") or tipo == "PRODUCTO" or (desechable and not punto_venta):
         return None, 1
     urid = entero(urid, "la unidad de receta")
     if not scalar(db, "SELECT COUNT(*) FROM unidades WHERE id=?", urid):
@@ -2867,7 +2870,12 @@ def pos_articulos(c):
     Incluye el costo unitario vigente (insumos al último precio de compra; productos según su receta a últimos precios),
     el mismo con que se valoriza el consumo, para el CMV de los informes del POS."""
     pos_autorizar(c)
-    return valorizar(c.db, rows(c.db, """SELECT a.id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad FROM articulos a JOIN unidades u ON u.id=a.unidad_id
+    # unidad de receta (ej. g para el café que se compra en kg): solo los insumos de punto de venta la envían al POS,
+    # que escribe sus recetas en ella; el stock y el consumo siguen en la unidad del artículo (1 unidad = factor_receta).
+    return valorizar(c.db, rows(c.db, f"""SELECT a.id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad,
+        CASE WHEN COALESCE(ca.punto_venta,0)=1 THEN COALESCE(ur.abreviatura, u.abreviatura) ELSE u.abreviatura END unidad_receta,
+        CASE WHEN COALESCE(ca.punto_venta,0)=1 AND a.unidad_receta_id IS NOT NULL THEN a.factor_receta ELSE 1 END factor_receta
+        FROM articulos a JOIN unidades u ON u.id=a.unidad_id LEFT JOIN categorias ca ON ca.id=a.categoria_id {JOIN_UNI_RECETA}
         WHERE a.activo=1 AND (a.tipo='PRODUCTO' OR a.desechable=1) ORDER BY a.nombre"""), clave="id")
 
 
