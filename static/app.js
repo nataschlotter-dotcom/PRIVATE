@@ -19,12 +19,13 @@ const TIPOS_MOV = {
 const htmlEdiciones = l => l?.length ? `<div class="ediciones"><b>Modificaciones</b><ul>${l.map(e => `<li><span class="tenue">${fFecha(e.fecha.slice(0, 10))} ${e.fecha.slice(11, 16)} · ${esc(e.usuario || '—')}:</span> ${esc(e.detalle)}</li>`).join('')}</ul></div>` : '';
 const NAV = [
   ['', [['panel', 'Panel de inicio']]],
+  // orden del menú: Compras, Artículos, Producción, Logística, Gestión (reportes), Tiendas y, al final, Administración
   ['Compras', [['compras', 'Compras y proveedores', ['compras', 'proveedores']], ['devoluciones', 'Devoluciones a proveedores']]],
-  ['Tiendas', [['tiendas', 'Tiendas'], ['bodegas', 'Bodegas']]],
   ['Artículos', [['articulos', 'Productos e insumos'], ['inventario', 'Toma de inventario'], ['historial', 'Historial'], ['mermas', 'Mermas']]],
   ['Producción', [['recetas', 'Recetas'], ['produccion', 'Producción']]],
   ['Logística', [['solicitudes', 'Solicitudes de tiendas', ['despachos']], ['despachos', 'Despachos a tiendas']]],
   ['Gestión', [['reportes', 'Reportes'], ['informes', 'Informes', ['reportes']]]],
+  ['Tiendas', [['tiendas', 'Tiendas'], ['bodegas', 'Bodegas']]],
   ['Administración', [['stock', 'Actualizar stock'], ['fudo', 'Integración Fudo', ['config']], ['usuarios', 'Usuarios y perfiles'], ['config', 'Configuración'], ['mantenimiento', 'Mantenimiento', ['config']]]],
 ];
 
