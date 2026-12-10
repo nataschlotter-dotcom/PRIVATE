@@ -52,9 +52,14 @@ A("POST", "/instalar", {"nombre": "Admin", "username": "admin", "password": "pru
 A("POST", "/instalar", {"nombre": "X", "username": "x", "password": "prueba-segura-1"}, 409)
 
 cat = A("GET", "/catalogos")
-cid = next(x["id"] for x in cat["categorias"] if not x["punto_venta"] and not x["de_productos"])
-cid_prod = next(x["id"] for x in cat["categorias"] if x["de_productos"])
-assert {x["nombre"] for x in cat["categorias"] if x["de_productos"]} == set(app.CATEGORIAS_PRODUCTOS)
+cid = next(x["id"] for x in cat["categorias"] if x["grupo"] == "INSUMOS")
+cid_des = next(x["id"] for x in cat["categorias"] if x["grupo"] == "DESECHABLES")
+cid_prod = next(x["id"] for x in cat["categorias"] if x["grupo"] == "PRODUCTOS")
+assert {x["nombre"] for x in cat["categorias"] if x["grupo"] == "PRODUCTOS"} == set(app.CATEGORIAS_PRODUCTOS)
+# cada categoría tiene un grupo, derivado de las marcas anteriores y de su nombre
+assert {x["nombre"]: x["grupo"] for x in cat["categorias"]}["Aseo"] == "DESECHABLES"
+assert {x["nombre"]: x["grupo"] for x in cat["categorias"]}["Harinas y cereales"] == "INSUMOS"
+assert all(x["grupo"] == "PUNTO_VENTA" for x in cat["categorias"] if x["nombre"] in app.CATEGORIAS_PUNTO_VENTA)
 kg = next(u["id"] for u in cat["unidades"] if u["abreviatura"] == "kg")
 un = next(u["id"] for u in cat["unidades"] if u["abreviatura"] == "un")
 
@@ -68,7 +73,7 @@ tienda2 = A("POST", "/tiendas", {"nombre": "T2", "direccion": "D", "comuna": "C"
 
 
 def art(tipo, cod, u=kg, minimo=0, precio=0, desechable=False):
-    return A("POST", "/articulos", {"tipo": tipo, "codigo": cod, "nombre": cod, "categoria_id": cid if tipo == "INSUMO" else cid_prod, "unidad_id": u,
+    return A("POST", "/articulos", {"tipo": tipo, "codigo": cod, "nombre": cod, "categoria_id": (cid_des if desechable else cid) if tipo == "INSUMO" else cid_prod, "unidad_id": u,
                                     "stock_minimo": minimo, "precio": precio, "desechable": desechable})["id"]
 
 
@@ -95,30 +100,39 @@ cat_comun = cid
 A("POST", "/articulos", {"tipo": "PRODUCTO", "nombre": "M", "unidad_id": un, "categoria_id": cid}, 400)
 A("POST", "/articulos", {"tipo": "SUBPRODUCTO", "nombre": "M", "unidad_id": un, "categoria_id": cid}, 400)
 A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "M", "unidad_id": un, "categoria_id": cid_prod}, 400)
-c_nueva = A("POST", "/categorias", {"nombre": "Queques", "de_productos": "1"})["id"]
-c_ins = A("POST", "/categorias", {"nombre": "Frutas", "de_productos": "0"})["id"]
+A("POST", "/categorias", {"nombre": "Sin grupo"}, 400)
+A("POST", "/categorias", {"nombre": "Grupo raro", "grupo": "OTRO"}, 400)
+c_nueva = A("POST", "/categorias", {"nombre": "Queques", "grupo": "PRODUCTOS"})["id"]
+c_ins = A("POST", "/categorias", {"nombre": "Frutas", "grupo": "INSUMOS"})["id"]
+c_pv2 = A("POST", "/categorias", {"nombre": "Jarabes", "grupo": "PUNTO_VENTA"})["id"]  # una categoría nueva de punto de venta
 por_cat = {x["id"]: x for x in A("GET", "/categorias")}
-assert por_cat[c_nueva]["de_productos"] == 1 and por_cat[c_ins]["de_productos"] == 0
-A("PUT", f"/categorias/{cat_pv}", {"nombre": por_cat[cat_pv]["nombre"], "de_productos": "1"}, 409)
+assert (por_cat[c_nueva]["grupo"], por_cat[c_nueva]["de_productos"], por_cat[c_nueva]["punto_venta"]) == ("PRODUCTOS", 1, 0)
+assert (por_cat[c_ins]["grupo"], por_cat[c_ins]["de_productos"]) == ("INSUMOS", 0)
+assert (por_cat[c_pv2]["grupo"], por_cat[c_pv2]["punto_venta"], por_cat[c_pv2]["articulos"]) == ("PUNTO_VENTA", 1, 0)
+ipv2 = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Jarabe vainilla", "unidad_id": un, "categoria_id": c_pv2, "desechable": True, "punto_venta": True})
+assert ipv2["codigo"].startswith("IPV")
+assert {x["id"]: x["articulos"] for x in A("GET", "/categorias")}[c_pv2] == 1
+A("DELETE", f"/categorias/{c_pv2}", esperado=409)  # tiene artículos
+A("DELETE", f"/articulos/{ipv2['id']}"); A("DELETE", f"/categorias/{c_pv2}")
 p_nuevo = A("POST", "/articulos", {"tipo": "PRODUCTO", "nombre": "Queque", "unidad_id": un, "categoria_id": c_nueva})["id"]
 i_mix = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Mix", "unidad_id": un, "categoria_id": c_ins})["id"]
 p_mix = A("POST", "/articulos", {"tipo": "PRODUCTO", "nombre": "Mix2", "unidad_id": un, "categoria_id": c_nueva})["id"]
-A("PUT", f"/categorias/{c_nueva}", {"nombre": "Queques", "de_productos": "0"}, 409)  # tiene artículos
-A("PUT", f"/categorias/{c_nueva}", {"nombre": "Queques 2", "de_productos": "1"})
+A("PUT", f"/categorias/{c_nueva}", {"nombre": "Queques", "grupo": "INSUMOS"}, 409)  # tiene artículos
+A("PUT", f"/categorias/{c_nueva}", {"nombre": "Queques 2", "grupo": "PRODUCTOS"})
 assert {x["id"]: x["nombre"] for x in A("GET", "/categorias")}[c_nueva] == "Queques 2"
-c_vacia = A("POST", "/categorias", {"nombre": "Vacia", "de_productos": "0"})["id"]
-A("PUT", f"/categorias/{c_vacia}", {"nombre": "Vacia", "de_productos": "1"})  # sin artículos se puede cambiar
-assert {x["id"]: x["de_productos"] for x in A("GET", "/categorias")}[c_vacia] == 1
+c_vacia = A("POST", "/categorias", {"nombre": "Vacia", "grupo": "INSUMOS"})["id"]
+A("PUT", f"/categorias/{c_vacia}", {"nombre": "Vacia", "grupo": "DESECHABLES"})  # sin artículos se puede cambiar
+assert {x["id"]: x["grupo"] for x in A("GET", "/categorias")}[c_vacia] == "DESECHABLES"
 A("DELETE", f"/categorias/{c_vacia}")
-c_m = app.conectar()  # simula una base anterior: categoría usada por producto e insumo, y otra solo por producto
+c_m = app.conectar()  # simula una base anterior (sin grupo): categoría usada por producto e insumo, y otra solo por producto
 c_m.execute("UPDATE articulos SET categoria_id=? WHERE id=?", (c_ins, p_mix))
-c_m.execute("UPDATE categorias SET de_productos=0 WHERE id=?", (c_nueva,))
+c_m.execute("UPDATE categorias SET de_productos=0, grupo='' WHERE id IN (?,?)", (c_nueva, c_ins))
 c_m.execute("DELETE FROM config WHERE clave='categorias_productos'")
 app.sembrar(c_m); app.sembrar(c_m)
 por_cat = {x["id"]: x for x in A("GET", "/categorias")}
-assert por_cat[c_nueva]["de_productos"] == 1 and por_cat[c_ins]["de_productos"] == 0
+assert por_cat[c_nueva]["grupo"] == "PRODUCTOS" and por_cat[c_ins]["grupo"] == "INSUMOS"
 nueva_mix = next(x for x in por_cat.values() if x["nombre"] == "Frutas (productos)")
-assert nueva_mix["de_productos"] == 1 and sum(x["nombre"] == "Frutas (productos)" for x in por_cat.values()) == 1
+assert nueva_mix["grupo"] == "PRODUCTOS" and sum(x["nombre"] == "Frutas (productos)" for x in por_cat.values()) == 1
 art_mix = {x["id"]: x for x in A("GET", "/articulos")}
 assert art_mix[p_mix]["categoria"] == "Frutas (productos)" and art_mix[i_mix]["categoria"] == "Frutas"
 for x in (p_nuevo, i_mix, p_mix):
@@ -130,7 +144,9 @@ base_art = {"tipo": "INSUMO", "nombre": "G", "unidad_id": un}
 A("POST", "/articulos", {**base_art, "desechable": True, "punto_venta": False, "categoria_id": cat_pv}, 400)  # pestaña Desechables
 A("POST", "/articulos", {**base_art, "desechable": True, "punto_venta": True, "categoria_id": cat_comun}, 400)  # pestaña Puntos de venta
 A("POST", "/articulos", {**base_art, "desechable": False, "punto_venta": False, "categoria_id": cat_pv}, 400)  # pestaña Insumos
-g_ida = A("POST", "/articulos", {**base_art, "desechable": True, "punto_venta": False, "categoria_id": cat_comun})
+A("POST", "/articulos", {**base_art, "desechable": True, "punto_venta": False, "categoria_id": cat_comun}, 400)  # desechable en categoría de insumos de receta
+A("POST", "/articulos", {**base_art, "desechable": False, "punto_venta": False, "categoria_id": cid_des}, 400)  # insumo de receta en categoría de desechables
+g_ida = A("POST", "/articulos", {**base_art, "desechable": True, "punto_venta": False, "categoria_id": cid_des})
 g_ipv = A("POST", "/articulos", {**base_art, "desechable": True, "punto_venta": True, "categoria_id": cat_pv})
 assert g_ida["codigo"].startswith("IDA") and g_ipv["codigo"].startswith("IPV")
 por_id = {x["id"]: x for x in A("GET", "/articulos")}
@@ -296,7 +312,7 @@ tc = A("POST", "/inventarios", {"bodega_id": 0, "seccion": "INSUMOS"})["id"]
 A("PUT", f"/inventarios/{tc}", {"items": [{"articulo_id": contado, "conteo": 0}]})
 A("DELETE", f"/articulos/{contado}", esperado=409)
 A("DELETE", f"/inventarios/{tc}"); A("DELETE", f"/articulos/{contado}")
-cat_libre = A("POST", "/categorias", {"nombre": "Sin uso", "de_productos": "0"})["id"]; A("DELETE", f"/categorias/{cat_libre}")
+cat_libre = A("POST", "/categorias", {"nombre": "Sin uso", "grupo": "INSUMOS"})["id"]; A("DELETE", f"/categorias/{cat_libre}")
 A("DELETE", f"/categorias/{cats['Café']['id']}", esperado=409)
 
 # Toma por sección de la bodega central: cada una cuenta solo sus artículos y pueden coexistir
@@ -830,7 +846,7 @@ _g = next(u["id"] for u in cat["unidades"] if u["abreviatura"] == "g")
 _ipv = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Café PV prueba", "unidad_id": kg, "desechable": True, "punto_venta": True,
                                  "categoria_id": cat_pv, "unidad_receta_id": _g, "factor_receta": 1000})
 _ida = A("POST", "/articulos", {"tipo": "INSUMO", "nombre": "Bolsa prueba", "unidad_id": kg, "desechable": True, "punto_venta": False,
-                                 "categoria_id": cat_comun, "unidad_receta_id": _g, "factor_receta": 1000})
+                                 "categoria_id": cid_des, "unidad_receta_id": _g, "factor_receta": 1000})
 _pos = {x["id"]: x for x in P("GET", "/pos/articulos", token=clave)}
 assert (_pos[_ipv["id"]]["unidad"], _pos[_ipv["id"]]["unidad_receta"], _pos[_ipv["id"]]["factor_receta"]) == ("kg", "g", 1000)
 assert (_pos[_ida["id"]]["unidad_receta"], _pos[_ida["id"]]["factor_receta"]) == ("kg", 1)  # desechable común: sin conversión
@@ -876,12 +892,13 @@ _sp = P("GET", f"/pos/solicitudes?tienda_id={tienda}", token=clave)
 _pedibles = {a["articulo_id"]: a for a in _sp["articulos"]}
 assert _bomb in _pedibles and harina not in _pedibles and _pedibles[_bomb]["clase"] == "Insumos de punto de venta"
 _prod = next(a for a, x in _pedibles.items() if x["tipo"] == "PRODUCTO")
-_sol = {"referencia": "POSSOL-test-1", "tienda_id": tienda, "responsable": "Ana", "obs": "para el sábado", "fecha_hora": "2026-11-06 09:00:00",
+_cuando_sol = app.hoy_d().isoformat() + " 09:00:00"  # reciente: la lista muestra las cerradas de los últimos 30 días
+_sol = {"referencia": "POSSOL-test-1", "tienda_id": tienda, "responsable": "Ana", "obs": "para el sábado", "fecha_hora": _cuando_sol,
         "items": [{"articulo_id": _prod, "cantidad": 2}, {"articulo_id": _bomb, "cantidad": 5}]}
 P("POST", "/pos/solicitudes", {**_sol, "referencia": "POSSOL-x", "items": [{"articulo_id": harina, "cantidad": 1}]}, token=clave, esperado=400)
 _s1 = P("POST", "/pos/solicitudes", _sol, token=clave)["solicitud"]
 assert P("POST", "/pos/solicitudes", _sol, token=clave)["solicitud"]["id"] == _s1["id"]  # repetida: una sola
-assert _s1["estado"] == "PENDIENTE" and _s1["creado"] == "2026-11-06 09:00:00" and len(_s1["items"]) == 2
+assert _s1["estado"] == "PENDIENTE" and _s1["creado"] == _cuando_sol and len(_s1["items"]) == 2
 _pend = A("GET", "/solicitudes/pendientes")
 assert _pend["pendientes"] >= 1 and any(t["nombre"] == "T1" for t in _pend["tiendas"])
 _vista = next(s for s in A("GET", "/solicitudes") if s["id"] == _s1["id"])

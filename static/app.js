@@ -740,7 +740,7 @@ function fudoInsumos(t) {
       const creaArt = can('articulos', 2);
       const arts = articulos();
       const GRUPOS = [['PRODUCTO', 'Producto'], ['PUNTO_VENTA', 'Insumo punto de venta'], ['DESECHABLE', 'Desechable / aseo']];
-      const catsDe = g => S.cat.categorias.filter(c => g === 'PRODUCTO' ? c.de_productos : !c.de_productos && (g === 'PUNTO_VENTA' ? c.punto_venta : !c.punto_venta));
+      const catsDe = g => catsDelGrupo(g === 'PRODUCTO' ? 'PRODUCTOS' : g === 'PUNTO_VENTA' ? 'PUNTO_VENTA' : 'DESECHABLES');
       const fila = (i, k) => `<tr data-k="${k}">
         <td class="c"><input type="checkbox" class="im-sel" aria-label="Importar ${esc(i.nombre)}" ${i.stock === null ? 'disabled' : ''}></td>
         <td><b>${esc(i.nombre)}</b><br><small class="tenue">${esc(i.unidad || '—')} · stock ${i.stock === null ? 'sin control' : fCant(i.stock)}</small></td>
@@ -960,7 +960,13 @@ Vistas.tiendas = async v => {
 };
 
 /* ---------- Artículos ---------- */
-let tabArt = 'PRODUCTO', filtroCat = '';
+// Grupo de cada categoría: qué artículos puede tener. Cada pestaña de artículos usa solo las categorías de su grupo.
+const GRUPOS_CAT = [{ id: 'PRODUCTOS', nombre: 'Productos y subproductos' }, { id: 'INSUMOS', nombre: 'Insumos de receta' },
+  { id: 'PUNTO_VENTA', nombre: 'Insumos de punto de venta' }, { id: 'DESECHABLES', nombre: 'Desechables y aseo' }];
+const GRUPO_DE_PESTANA = { PRODUCTO: 'PRODUCTOS', SUBPRODUCTO: 'PRODUCTOS', INSUMO: 'INSUMOS', PUNTO_VENTA: 'PUNTO_VENTA', DESECHABLE: 'DESECHABLES' };
+const nombreGrupo = g => GRUPOS_CAT.find(x => x.id === g)?.nombre || '—';
+const catsDelGrupo = g => S.cat.categorias.filter(c => c.grupo === g);
+let tabArt = 'PRODUCTO', filtroCat = '', filtroCatArt = {};
 Vistas.articulos = async v => {
   const tabs = [['PRODUCTO', 'Productos'], ['SUBPRODUCTO', 'Subproductos'], ['INSUMO', 'Insumos'], ['PUNTO_VENTA', 'Insumos puntos de venta'], ['DESECHABLE', 'Desechables y aseo'], ['categorias', 'Categorías'], ['unidades', 'Unidades de medida']];
   const edita = can('articulos', 2), esArt = !['categorias', 'unidades'].includes(tabArt);
@@ -969,33 +975,48 @@ Vistas.articulos = async v => {
   v.append(pestanas(tabs, tabArt, k => { tabArt = k; render(); }));
   const c = v.appendChild(Object.assign(document.createElement('div'), { className: 'tarjeta' }));
   if (!esArt) {
-    const tiposCat = [{ id: 1, nombre: 'Productos' }, { id: 0, nombre: 'No productos' }];
-    const campos = tabArt === 'categorias' ? [{ k: 'nombre', t: 'Nombre', todo: 1 }, { k: 'de_productos', t: 'Tipo de categoría', tipo: 'select', op: tiposCat, def: 0, todo: 1, ayuda: 'Productos: para productos y subproductos. No productos: para insumos, desechables y aseo.' }] : [{ k: 'nombre', t: 'Nombre' }, { k: 'abreviatura', t: 'Abreviatura', ayuda: 'Ejemplo: kg' }];
-    const titulo = tabArt === 'categorias' ? 'categoría' : 'unidad';
-    const form = r => formulario((r ? 'Editar ' : 'Nueva ') + titulo, campos, r, async d => { await api(r ? 'PUT' : 'POST', `/${tabArt}` + (r ? '/' + r.id : ''), d); aviso('Guardado.'); render(); });
+    const esCat = tabArt === 'categorias';
+    const campos = esCat ? [{ k: 'nombre', t: 'Nombre', todo: 1 },
+      { k: 'grupo', t: 'Grupo', tipo: 'select', op: GRUPOS_CAT, vacio: 'Selecciona…', def: filtroCat || '', todo: 1,
+        ayuda: 'Decide en qué pestaña de artículos se puede usar: Productos y Subproductos, Insumos, Insumos puntos de venta o Desechables y aseo.' }]
+      : [{ k: 'nombre', t: 'Nombre' }, { k: 'abreviatura', t: 'Abreviatura', ayuda: 'Ejemplo: kg' }];
+    const titulo = esCat ? 'categoría' : 'unidad';
+    const form = r => formulario((r ? 'Editar ' : 'Nueva ') + titulo, campos, r, async d => { await api(r ? 'PUT' : 'POST', `/${tabArt}` + (r ? '/' + r.id : ''), d); aviso('Guardado.'); await cargarCat(); render(); });
     $('#n', v)?.addEventListener('click', () => form());
     const lista = await api('GET', '/' + tabArt);
-    if (tabArt === 'categorias') {
-      c.insertAdjacentHTML('beforeend', `<div class="filtros"><label>Ver<select id="fc">${opciones(tiposCat, filtroCat, 'Todas las categorías')}</select></label></div><div id="tc"></div>`);
-      $('#fc', c).addEventListener('change', e => { filtroCat = e.target.value; render(); });
+    if (esCat) {
+      const cuenta = g => lista.filter(x => x.grupo === g).length;
+      c.insertAdjacentHTML('beforeend', `<p class="nota">Cada categoría pertenece a un grupo, y cada pestaña de artículos solo ofrece las categorías de su grupo. Un grupo no se puede cambiar si la categoría ya tiene artículos.</p>
+        <div class="chips" style="margin:8px 0">${[{ id: '', nombre: 'Todas' }, ...GRUPOS_CAT].map(g => `<button type="button" class="chip ${filtroCat === g.id ? 'activo' : ''}" data-grupo="${g.id}">${esc(g.nombre)} <span class="tenue">${g.id ? cuenta(g.id) : lista.length}</span></button>`).join('')}</div><div id="tc"></div>`);
+      $$('[data-grupo]', c).forEach(b => b.addEventListener('click', () => { filtroCat = b.dataset.grupo; render(); }));
     }
-    tabla($('#tc', c) || c, { filas: tabArt === 'categorias' && filtroCat !== '' ? lista.filter(x => String(x.de_productos) === filtroCat) : lista, acciones: { editar: form,
-      borrar: r => confirmar('Eliminar', `¿Eliminar "${r.nombre}"? No se podrá si algún artículo la usa.`, async () => { await api('DELETE', `/${tabArt}/${r.id}`); aviso('Eliminado.'); render(); }, 'Eliminar') },
-    cols: [...(tabArt === 'categorias' ? [{ t: 'Nombre', v: r => r.nombre }, { t: 'Tipo de categoría', v: r => r.de_productos ? 'Productos' : r.punto_venta ? 'No productos · puntos de venta' : 'No productos' }] : campos.map(f => ({ t: f.t, v: r => r[f.k] }))), { t: '', h: () => edita ? `<div class="acciones">${accion('editar', 'Editar')}${puede('eliminar_registros') ? accion('borrar', 'Eliminar', 'peligro') : ''}</div>` : '' }] });
+    tabla($('#tc', c) || c, { filas: esCat && filtroCat ? lista.filter(x => x.grupo === filtroCat) : lista, acciones: { editar: form,
+      borrar: r => confirmar('Eliminar', `¿Eliminar "${r.nombre}"? No se podrá si algún artículo la usa.`, async () => { await api('DELETE', `/${tabArt}/${r.id}`); aviso('Eliminado.'); await cargarCat(); render(); }, 'Eliminar') },
+    cols: [...(esCat ? [{ t: 'Nombre', v: r => r.nombre }, { t: 'Grupo', v: r => nombreGrupo(r.grupo), h: r => etq(nombreGrupo(r.grupo), r.grupo === 'PRODUCTOS' ? 'bien' : r.grupo === 'PUNTO_VENTA' ? 'alerta' : '') },
+      { t: 'Artículos', n: 1, v: r => r.articulos, h: r => r.articulos ? `${fNum(r.activos)}${r.activos !== r.articulos ? ` <span class="tenue">(+${fNum(r.articulos - r.activos)} inactivos)</span>` : ''}` : '<span class="tenue">—</span>' }]
+      : campos.map(f => ({ t: f.t, v: r => r[f.k] }))), { t: '', h: () => edita ? `<div class="acciones">${accion('editar', 'Editar')}${puede('eliminar_registros') ? accion('borrar', 'Eliminar', 'peligro') : ''}</div>` : '' }] });
     return;
   }
   const todos = await api('GET', '/articulos');
-  const filas = todos.filter(a => tabArt === 'PUNTO_VENTA' ? a.punto_venta : tabArt === 'DESECHABLE' ? a.desechable && !a.punto_venta : tabArt === 'INSUMO' ? a.tipo === 'INSUMO' && !a.desechable : a.tipo === tabArt);
+  const grupoTab = GRUPO_DE_PESTANA[tabArt];
+  const delTab = todos.filter(a => tabArt === 'PUNTO_VENTA' ? a.punto_venta : tabArt === 'DESECHABLE' ? a.desechable && !a.punto_venta : tabArt === 'INSUMO' ? a.tipo === 'INSUMO' && !a.desechable : a.tipo === tabArt);
+  // Categorías del grupo de esta pestaña, con cuántos artículos tiene cada una aquí
+  const catsTab = catsDelGrupo(grupoTab);
+  const fc = catsTab.some(x => String(x.id) === filtroCatArt[tabArt]) ? filtroCatArt[tabArt] : '';
+  const filas = fc ? delTab.filter(a => String(a.categoria_id) === fc) : delTab;
+  c.insertAdjacentHTML('beforeend', `<div class="filtros"><label>Categoría <span class="tenue">(${esc(nombreGrupo(grupoTab))})</span><select id="fca">${opciones(catsTab.map(x => ({ id: x.id, nombre: `${x.nombre} (${delTab.filter(a => a.categoria_id === x.id).length})` })), fc, `Todas (${delTab.length})`)}</select></label>
+    ${catsTab.length ? '' : `<span class="tenue">No hay categorías de ${esc(nombreGrupo(grupoTab).toLowerCase())}: créalas en la pestaña Categorías.</span>`}</div><div id="ta"></div>`);
+  $('#fca', c).addEventListener('change', e => { filtroCatArt[tabArt] = e.target.value; render(); });
   const form = r => {
     const despachable = tabArt === 'DESECHABLE' || tabArt === 'PUNTO_VENTA';
-    const inicial = r || { tipo: despachable ? 'INSUMO' : tabArt, desechable: despachable };
+    const inicial = r || { tipo: despachable ? 'INSUMO' : tabArt, desechable: despachable, categoria_id: fc ? Number(fc) : '' };
     const esPuntoVenta = tabArt === 'PUNTO_VENTA';
-    const categorias = S.cat.categorias.filter(x => inicial.tipo === 'INSUMO' ? !x.de_productos && !!x.punto_venta === esPuntoVenta : !!x.de_productos);
+    const categorias = catsTab;
     // otra unidad en las recetas: los ingredientes de producción y los insumos de punto de venta (sus recetas están en el POS)
     const ingrediente = tabArt === 'INSUMO' || tabArt === 'SUBPRODUCTO' || tabArt === 'PUNTO_VENTA';
     const m = formulario(r ? `Editar artículo ${r.codigo}` : 'Nuevo artículo', [
       { k: 'nombre', t: 'Nombre', todo: 1, ayuda: r ? '' : 'El código se asigna automáticamente al guardar.' },
-      { k: 'categoria_id', t: 'Clasificación o categoría', tipo: 'select', op: categorias, vacio: 'Selecciona…' },
+      { k: 'categoria_id', t: `Categoría · ${nombreGrupo(grupoTab)}`, tipo: 'select', op: categorias, vacio: categorias.length ? 'Selecciona…' : 'Primero crea una categoría de este grupo' },
       { k: 'unidad_id', t: 'Unidad de medida', tipo: 'select', op: S.cat.unidades, vacio: 'Selecciona…', ayuda: ingrediente ? 'La de compra y stock: los informes se ven en esta unidad.' : '' },
       ...(ingrediente ? [
         { k: 'unidad_receta_id', t: 'Unidad en recetas', tipo: 'select', op: S.cat.unidades, vacio: 'La misma unidad de medida', ayuda: 'Ej.: se compra en kg y la receta se escribe en g.' },
@@ -1010,7 +1031,7 @@ Vistas.articulos = async v => {
     if (ingrediente) equivalenciaReceta(m.el);
   };
   $('#n', v)?.addEventListener('click', () => form());
-  tabla(c, { filas, csv: 'articulos', vacio: 'Sin artículos en esta clasificación.', acciones: { editar: form,
+  tabla($('#ta', c), { filas, csv: 'articulos', vacio: 'Sin artículos en esta clasificación.', acciones: { editar: form,
     borrar: r => confirmar('Eliminar artículo', `¿Eliminar "${r.nombre}"? No se podrá si tiene stock, recetas, compras, despachos u otros registros.`, async () => { await api('DELETE', `/articulos/${r.id}`); aviso('Artículo eliminado.'); render(); }, 'Eliminar') }, cols: [
     { t: 'Código', v: r => r.codigo }, { t: 'Nombre', v: r => r.nombre }, { t: 'Categoría', v: r => r.categoria },
     { t: 'Unidad', v: r => r.unidad, h: r => r.unidad_receta !== r.unidad ? `${esc(r.unidad)} <span class="tenue">· receta en ${esc(r.unidad_receta)} (1 ${esc(r.unidad)} = ${fNum(r.factor_receta, 0, 6)} ${esc(r.unidad_receta)})</span>` : esc(r.unidad) },

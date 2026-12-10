@@ -35,6 +35,16 @@ SECCIONES = {"INSUMOS": "a.tipo='INSUMO' AND a.desechable=0", "PUNTO_VENTA": "c.
              "ELABORADOS": "a.tipo IN ('PRODUCTO','SUBPRODUCTO')"}  # secciones de la bodega central, según la clase del artículo
 CATEGORIAS_PRODUCTOS = ("Tortas", "Pastelería individual", "Galletas y alfajores", "Bases y rellenos")
 CATEGORIAS_PUNTO_VENTA = ("Café", "Chocolate", "Leches", "Té", "Agua", "Utensilios para café", "Utensilios de aseo", "Azúcar")
+# Grupo de cada categoría: decide qué artículos puede tener (las mismas pestañas de Productos e insumos).
+# de_productos y punto_venta de la tabla se derivan de él, para las consultas que ya los usan.
+GRUPOS_CATEGORIA = {"PRODUCTOS": "Productos y subproductos", "INSUMOS": "Insumos de receta",
+                    "PUNTO_VENTA": "Insumos de punto de venta", "DESECHABLES": "Desechables y aseo"}
+
+
+def grupo_de_articulo(tipo, desechable, punto_venta):
+    if tipo in ("PRODUCTO", "SUBPRODUCTO"):
+        return "PRODUCTOS"
+    return "PUNTO_VENTA" if punto_venta else "DESECHABLES" if desechable else "INSUMOS"
 FUDO_API = os.environ.get("NS_FUDO_API", "https://api.fu.do/v1alpha1")
 FUDO_AUTH = os.environ.get("NS_FUDO_AUTH", "https://auth.fu.do/api")
 FUDO_TIMEOUT = 20
@@ -1224,17 +1234,53 @@ def crud_simple(tabla, modulo, campos, validar_edicion=None):
 
 nombre_campo = lambda v: txt(v, "El nombre", True, 120)
 crud_simple("proveedores", "proveedores", [("nombre", nombre_campo), ("rut", normalizar_rut)])
-def validar_tipo_categoria(c, i, v):
-    cat = row(c.db, "SELECT * FROM categorias WHERE id=?", i)
-    if not cat or cat["de_productos"] == v["de_productos"]:
-        return
-    if cat["punto_venta"]:
-        raise ApiError(409, "Las categorías de puntos de venta son siempre de no productos.")
-    if scalar(c.db, "SELECT COUNT(*) FROM articulos WHERE categoria_id=?", i):
-        raise ApiError(409, "Esta categoría tiene artículos: cámbialos de categoría antes de cambiar su tipo.")
+def grupo_categoria(v):
+    g = str(v or "").strip().upper()
+    if g not in GRUPOS_CATEGORIA:
+        raise ApiError(400, "Elige el grupo de la categoría: productos, insumos de receta, insumos de punto de venta o desechables y aseo.")
+    return g
 
 
-crud_simple("categorias", "articulos", [("nombre", nombre_campo), ("de_productos", lambda v: 1 if v in (True, 1, "1") else 0)], validar_tipo_categoria)
+@ruta("GET", "/api/categorias", "articulos")
+def categorias_lista(c):
+    return rows(c.db, """SELECT c.*, (SELECT COUNT(*) FROM articulos a WHERE a.categoria_id=c.id) articulos,
+        (SELECT COUNT(*) FROM articulos a WHERE a.categoria_id=c.id AND a.activo=1) activos FROM categorias c ORDER BY c.nombre""")
+
+
+def guardar_categoria(db, d, i=None):
+    nombre, grupo = nombre_campo(d.get("nombre")), grupo_categoria(d.get("grupo"))
+    if i is not None:
+        cat = row(db, "SELECT * FROM categorias WHERE id=?", i)
+        if not cat:
+            raise ApiError(404, "Categoría no encontrada.")
+        if cat["grupo"] != grupo and scalar(db, "SELECT COUNT(*) FROM articulos WHERE categoria_id=?", i):
+            raise ApiError(409, f"Esta categoría tiene artículos de «{GRUPOS_CATEGORIA.get(cat['grupo'], cat['grupo'])}»: "
+                                "cámbialos de categoría antes de cambiar su grupo.")
+        db.execute("UPDATE categorias SET nombre=?, grupo=?, de_productos=?, punto_venta=? WHERE id=?",
+                   (nombre, grupo, int(grupo == "PRODUCTOS"), int(grupo == "PUNTO_VENTA"), i))
+        return i
+    return db.execute("INSERT INTO categorias(nombre,grupo,de_productos,punto_venta) VALUES(?,?,?,?)",
+                      (nombre, grupo, int(grupo == "PRODUCTOS"), int(grupo == "PUNTO_VENTA"))).lastrowid
+
+
+@ruta("POST", "/api/categorias", "articulos", 2)
+def categorias_crear(c):
+    return {"id": guardar_categoria(c.db, c.body)}
+
+
+@ruta("PUT", r"/api/categorias/(\d+)", "articulos", 2)
+def categorias_editar(c, i):
+    guardar_categoria(c.db, c.body, int(i))
+    return {"ok": True}
+
+
+@ruta("DELETE", r"/api/categorias/(\d+)", "articulos", 2, accion="eliminar_registros")
+def categorias_borrar(c, i):
+    n = scalar(c.db, "SELECT COUNT(*) FROM articulos WHERE categoria_id=?", int(i))
+    if n:
+        raise ApiError(409, f"No se puede eliminar: tiene {n} artículo(s). Cámbialos de categoría primero.")
+    c.db.execute("DELETE FROM categorias WHERE id=?", (int(i),))
+    return {"ok": True}
 crud_simple("unidades", "articulos", [("nombre", nombre_campo), ("abreviatura", lambda v: txt(v, "La abreviatura", True, 12))])
 crud_simple("motivos_merma", "mermas", [("nombre", nombre_campo)])
 crud_simple("tiendas", "tiendas", [("nombre", nombre_campo), ("direccion", lambda v: txt(v, "La dirección", True, 200)),
@@ -1334,13 +1380,24 @@ def datos_articulo(db, d, codigo=None):
     tipo = d.get("tipo")
     if tipo not in ("PRODUCTO", "SUBPRODUCTO", "INSUMO"):
         raise ApiError(400, "Tipo de artículo no válido.")
-    # Un insumo de punto de venta se comporta como desechable: se despacha a tiendas y no entra en recetas
-    punto_venta = scalar(db, "SELECT punto_venta FROM categorias WHERE id=?", entero(d.get("categoria_id"), "la categoría"))
-    if bool(scalar(db, "SELECT de_productos FROM categorias WHERE id=?", entero(d.get("categoria_id"), "la categoría"))) != (tipo != "INSUMO"):
-        raise ApiError(400, "Usa una categoría de productos para productos y subproductos, y una de no productos para los demás artículos.")
-    if "punto_venta" in d and bool(d["punto_venta"]) != bool(punto_venta):  # la pestaña define el grupo: una categoría no puede cambiarlo
-        raise ApiError(400, "Esa clasificación no pertenece a este grupo de artículos.")
-    desechable = 1 if tipo == "INSUMO" and (d.get("desechable") or punto_venta) else 0
+    # El grupo de la categoría decide la clase del insumo: de receta, de punto de venta (se despacha y va en recetas del POS)
+    # o desechable y aseo. Un producto o subproducto va siempre en una categoría de productos.
+    cat = row(db, "SELECT * FROM categorias WHERE id=?", entero(d.get("categoria_id"), "la categoría"))
+    if not cat:
+        raise ApiError(400, "Categoría no válida.")
+    grupo = cat["grupo"]
+    if (tipo != "INSUMO") != (grupo == "PRODUCTOS"):
+        raise ApiError(400, f"«{cat['nombre']}» es una categoría de {GRUPOS_CATEGORIA.get(grupo, grupo).lower()}: "
+                            f"elige una de {'productos y subproductos' if tipo != 'INSUMO' else 'insumos'}.")
+    if tipo == "INSUMO" and "desechable" in d:  # la pestaña desde la que se crea o edita debe calzar con el grupo
+        if "punto_venta" in d:
+            permitidos = ["PUNTO_VENTA"] if d["punto_venta"] else ["DESECHABLES"] if d["desechable"] else ["INSUMOS"]
+        else:
+            permitidos = ["DESECHABLES", "PUNTO_VENTA"] if d["desechable"] else ["INSUMOS"]
+        if grupo not in permitidos:
+            raise ApiError(400, f"«{cat['nombre']}» pertenece a {GRUPOS_CATEGORIA.get(grupo, grupo).lower()}, no a {GRUPOS_CATEGORIA[permitidos[0]].lower()}.")
+    punto_venta = int(grupo == "PUNTO_VENTA")
+    desechable = 1 if tipo == "INSUMO" and grupo in ("PUNTO_VENTA", "DESECHABLES") else 0
     return (tipo, desechable, entero(d.get("categoria_id"), "la categoría"),
             entero(d.get("unidad_id"), "la unidad de medida"), codigo or siguiente_codigo(db, tipo, desechable, punto_venta),
             txt(d.get("nombre"), "El nombre", True, 120), num(d.get("stock_minimo", 0), "El stock mínimo"), num(d.get("precio", 0), "El precio"))
@@ -4413,6 +4470,23 @@ def sembrar(db):
         for n in CATEGORIAS_PUNTO_VENTA:
             db.execute("INSERT INTO categorias(nombre,punto_venta) VALUES(?,1) ON CONFLICT(nombre) DO UPDATE SET punto_venta=1", (n,))
         db.execute("INSERT INTO config VALUES('categorias_punto_venta','1')")
+    if "grupo" not in [col[1] for col in db.execute("PRAGMA table_info(categorias)")]:
+        # Grupo explícito de cada categoría, tomado de sus marcas y, si tiene artículos, de lo que contiene
+        db.execute("ALTER TABLE categorias ADD COLUMN grupo TEXT NOT NULL DEFAULT ''")
+        for cat in rows(db, "SELECT * FROM categorias"):
+            if cat["de_productos"]:
+                g = "PRODUCTOS"
+            elif cat["punto_venta"]:
+                g = "PUNTO_VENTA"
+            else:
+                ins = scalar(db, "SELECT COUNT(*) FROM articulos WHERE categoria_id=? AND tipo='INSUMO' AND desechable=0", cat["id"])
+                des = scalar(db, "SELECT COUNT(*) FROM articulos WHERE categoria_id=? AND tipo='INSUMO' AND desechable=1", cat["id"])
+                nombre = cat["nombre"].lower()
+                g = "DESECHABLES" if des > ins or (not ins and not des and ("desechable" in nombre or "aseo" in nombre or "envase" in nombre)) else "INSUMOS"
+            db.execute("UPDATE categorias SET grupo=? WHERE id=?", (g, cat["id"]))
+    # una categoría sin grupo (creada por una versión anterior o importada) toma el de sus marcas
+    db.execute("""UPDATE categorias SET grupo=CASE WHEN de_productos=1 THEN 'PRODUCTOS' WHEN punto_venta=1 THEN 'PUNTO_VENTA' ELSE 'INSUMOS' END
+                  WHERE grupo=''""")
 
 
 def cargar_demo(db, uid):
