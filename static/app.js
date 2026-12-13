@@ -8,11 +8,11 @@ const TIPOS_MOV = {
   COMPRA: ['Compra', 'bien'], PRODUCCION: ['Producción', 'bien'], CONSUMO_PRODUCCION: ['Consumo en producción', ''], DESPACHO: ['Despacho', ''],
   RECEPCION_TIENDA: ['Recepción en tienda', 'bien'], MERMA: ['Merma', 'mal'], INVENTARIO: ['Toma de inventario', 'dorada'], VENTA: ['Venta', ''],
   CONSUMO_INTERNO: ['Consumo interno', ''], ANULACION: ['Anulación', 'alerta'], AJUSTE_ADMIN: ['Actualización de stock', 'dorada'], DEVOLUCION_PROVEEDOR: ['Devolución a proveedor', 'alerta'],
-  DEVOLUCION_TIENDA: ['Devolución de tienda', 'alerta'], RECEPCION_CENTRAL: ['Recepción en central', 'bien'], CONSUMO_CENTRAL: ['Consumo interno central', ''],
+  DEVOLUCION_TIENDA: ['Devolución de tienda', 'alerta'], RECEPCION_CENTRAL: ['Recepción en central', 'bien'], CONSUMO_CENTRAL: ['Consumo interno central', ''], CONSUMO_TIENDA: ['Consumo interno de tienda (POS)', ''],
   VENTA_FUDO: ['Ventas en Fudo', ''], TRANSFERENCIA_SALIDA: ['Transferencia enviada a otra tienda', ''], TRANSFERENCIA_ENTRADA: ['Transferencia recibida de otra tienda', 'bien'],
   FALTANTE_DESPACHO: ['Faltante de despacho (vuelve a la central)', 'alerta'],
   AJUSTE_RECEPCION: ['Corrección de recepción (POS)', 'alerta'],
-  ENTRADA_CAMBIO: ['Entrada por cambio de producto (POS)', 'bien'], SALIDA_CAMBIO: ['Salida por cambio de producto (POS)', ''],
+  ENTRADA_CAMBIO: ['Entrada por cambio de producto (POS)', 'bien'], SALIDA_CAMBIO: ['Salida por cambio de producto (POS)', ''], AJUSTE_CERO: ['Stock en cero (mantenimiento)', ''],
   EDICION_COMPRA: ['Edición de compra', 'dorada'], EDICION_DESPACHO: ['Edición de guía', 'dorada'],
 };
 // Historial de cambios de un documento editado (compra o guía)
@@ -2256,10 +2256,43 @@ Vistas.mantenimiento = async v => {
     } catch (x) { err.textContent = x.message; err.hidden = false; }
   });
   pinta(false);
+  // Dejar el stock en cero (una bodega o todas): cada artículo queda en cero con un movimiento en su historial
+  const z = v.appendChild(Object.assign(document.createElement('div'), { className: 'tarjeta' }));
+  const z0 = await api('GET', '/mantenimiento/stock-cero');
+  z.innerHTML = `<h2>Dejar stock en cero</h2>
+    <p class="nota">Para partir de nuevo (por ejemplo, después de las pruebas). Todo artículo con stock distinto de cero, también los negativos, queda en <b>0</b>. Cada uno queda con un movimiento <b>Stock en cero (mantenimiento)</b> en su historial, y no se borra nada. Después carga el stock real con una toma de inventario o con compras y guías.</p>
+    <form novalidate class="z-form"><div class="campos">
+      <label class="campo"><span>Bodega</span><select name="bodega"><option value="TODAS">Todas las bodegas y tiendas</option>${z0.opciones.map(o => `<option value="${o.id}">${esc(o.nombre)}</option>`).join('')}</select></label>
+    </div><div class="z-plan"></div>
+    <label class="campo"><span>Para confirmar, escribe <b>CERO</b></span><input name="confirmar" autocomplete="off"></label>
+    <div class="error" hidden></div><div class="modal-pie"><button class="btn peligro">Dejar en cero</button></div></form>`;
+  const zf = $('.z-form', z), zerr = $('.error', zf);
+  const zPlan = async () => {
+    const p = await api('GET', '/mantenimiento/stock-cero' + qs({ bodega: zf.bodega.value }));
+    $('.z-plan', z).innerHTML = p.articulos
+      ? `<p class="nota" style="color:var(--peligro,#b3261e)">Quedarán en cero <b>${fNum(p.articulos)}</b> artículo(s): ${p.bodegas.map(b => `${esc(b.bodega)} ${fNum(b.articulos)}${b.negativos ? ` (${fNum(b.negativos)} negativos)` : ''}`).join(' · ')}.</p>`
+      : '<p class="tenue">Ya está todo el stock en cero.</p>';
+    return p;
+  };
+  zf.bodega.addEventListener('change', () => zPlan().catch(x => { zerr.textContent = x.message; zerr.hidden = false; }));
+  await zPlan();
+  zf.addEventListener('submit', async e => {
+    e.preventDefault(); zerr.hidden = true;
+    try {
+      if (zf.confirmar.value.trim() !== 'CERO') throw new Error('Para confirmar, escribe CERO.');
+      const p = await zPlan();
+      if (!p.articulos) throw new Error('No hay stock distinto de cero en esa bodega.');
+      const nombre = zf.bodega.selectedOptions[0].textContent;
+      confirmar('Dejar stock en cero', `${fNum(p.articulos)} artículo(s) de ${nombre} quedarán con stock 0. ¿Continuar?`, async () => {
+        const r = await api('POST', '/mantenimiento/stock-cero', { bodega: zf.bodega.value, confirmar: 'CERO' });
+        aviso(`Listo: ${fNum(r.articulos)} artículo(s) quedaron en cero.`); render();
+      }, 'Dejar en cero');
+    } catch (x) { zerr.textContent = x.message; zerr.hidden = false; }
+  });
   const h = v.appendChild(Object.assign(document.createElement('div'), { className: 'tarjeta' }));
   h.innerHTML = '<h2>Historial de mantenimiento</h2><div></div>';
-  tabla(h.lastElementChild, { filas: hist, csv: 'mantenimiento', vacio: 'Aún no hay cambios de unidad.', cols: [
-    { t: 'Fecha', v: r => r.fecha, h: r => fFecha(r.fecha) }, { t: 'Artículo', v: r => `${r.codigo} · ${r.nombre}` }, { t: 'Cambio', v: r => r.detalle }, { t: 'Usuario', v: r => r.usuario }] });
+  tabla(h.lastElementChild, { filas: hist, csv: 'mantenimiento', vacio: 'Aún no hay cambios.', cols: [
+    { t: 'Fecha', v: r => r.fecha, h: r => fFecha(r.fecha) }, { t: 'Artículo', v: r => r.codigo ? `${r.codigo} · ${r.nombre}` : r.nombre }, { t: 'Cambio', v: r => r.detalle }, { t: 'Usuario', v: r => r.usuario }] });
 };
 /* ---------- Solicitudes de pedido de las tiendas (las crean en el POS) ---------- */
 const ESTADO_SOL = { PENDIENTE: ['Pendiente', 'alerta'], EN_PREPARACION: ['En preparación', 'dorada'], ATENDIDA: ['Atendida', 'bien'], RECHAZADA: ['Rechazada', 'mal'], ANULADA: ['Anulada por la tienda', ''] };

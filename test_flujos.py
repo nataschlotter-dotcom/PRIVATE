@@ -1426,6 +1426,29 @@ P("POST", "/pos/mermas/anular", {"tienda_id": tpos, "merma_id": r2["mermas"][0][
 casi(stock(tpos)[edv], 6)
 assert P("POST", "/pos/mermas/anular", {"tienda_id": tpos, "merma_id": r2["mermas"][0]["id"]}, token=clave)["repetido"] is True
 assert any(m["id"] == r2["mermas"][0]["id"] and m["estado"] == "ANULADO" for m in A("GET", "/mermas?desde=2026-01-01&hasta=2026-12-31"))
+# Consumos internos de la tienda (aseo, limpieza): solo insumos desechables que no son ingrediente de ninguna receta
+ci = P("GET", f"/pos/consumos-internos?tienda_id={tpos}", token=clave)
+assert ci["consumos"] == [] and edv in {a["articulo_id"] for a in ci["articulos"]} and harina not in {a["articulo_id"] for a in ci["articulos"]}
+consumo_pos = {"referencia": "POSCI-T-1", "tienda_id": tpos, "responsable": "Ana", "fecha_hora": "2026-11-27 11:00:00", "motivo": "aseo diario",
+               "items": [{"articulo_id": edv, "cantidad": 1.5}, {"articulo_id": edv, "cantidad": 0.5}]}
+P("POST", "/pos/consumos-internos", consumo_pos, token="mala", esperado=401)
+rc = P("POST", "/pos/consumos-internos", consumo_pos, token=clave)
+assert rc["lineas"] == 1  # el mismo artículo dos veces se suma en una línea
+casi(stock(tpos)[edv], 4)
+assert P("POST", "/pos/consumos-internos", consumo_pos, token=clave)["repetido"] is True  # reintento: no descuenta dos veces
+casi(stock(tpos)[edv], 4)
+P("POST", "/pos/consumos-internos", {**consumo_pos, "referencia": "POSCI-T-2", "items": [{"articulo_id": harina, "cantidad": 1}]}, token=clave, esperado=404)
+P("POST", "/pos/consumos-internos", {**consumo_pos, "referencia": "POSCI-T-3", "motivo": ""}, token=clave, esperado=400)
+ci = P("GET", f"/pos/consumos-internos?tienda_id={tpos}&desde=2026-11-01&hasta=2026-11-30", token=clave)
+assert len(ci["consumos"]) == 1 and ci["consumos"][0]["motivo"] == "aseo diario" and ci["consumos"][0]["items"][0]["cantidad"] == 2
+doc_ci = P("GET", f"/pos/documento?tienda_id={tpos}&doc_tipo=CONSUMO_TIENDA&doc_id={rc['id']}", token=clave)
+assert doc_ci["titulo"].startswith("Consumo interno") and doc_ci["lineas"][0]["cantidad"] == 2
+P("POST", "/pos/consumos-internos/anular", {"tienda_id": tienda2, "consumo_id": rc["id"]}, token=clave, esperado=404)  # de otra tienda
+P("POST", "/pos/consumos-internos/anular", {"tienda_id": tpos, "consumo_id": rc["id"], "motivo": "error", "responsable": "Ana"}, token=clave)
+casi(stock(tpos)[edv], 6)
+assert P("POST", "/pos/consumos-internos/anular", {"tienda_id": tpos, "consumo_id": rc["id"]}, token=clave)["repetido"] is True
+ci = P("GET", f"/pos/consumos-internos?tienda_id={tpos}&desde=2026-11-01&hasta=2026-11-30", token=clave)
+assert ci["consumos"][0]["estado"] == "ANULADO" and ci["consumos"][0]["obs_anulacion"] == "Ana · error"
 # sin el permiso de edición (acción crítica), el perfil no puede editar
 perf = {p["nombre"]: p for p in A("GET", "/perfiles")}
 assert "acc_editar_compras" not in json.dumps(perf["Gerencia"]["permisos"])
@@ -1524,6 +1547,26 @@ for r in c.execute("SELECT bodega_id, articulo_id, cantidad FROM stock").fetchal
     assert r[2] >= 0
     casi(r[2], c.execute("SELECT COALESCE(SUM(cantidad),0) FROM movimientos WHERE bodega_id=? AND articulo_id=?", (r[0], r[1])).fetchone()[0])
 print("movimientos demo:", c.execute("SELECT COUNT(*) FROM movimientos").fetchone()[0])
+# Mantenimiento: dejar el stock en cero (primero solo la bodega central, después todo)
+c.execute("UPDATE stock SET cantidad=-3 WHERE rowid=(SELECT MIN(rowid) FROM stock WHERE bodega_id<>0 AND cantidad<>0)")  # un negativo de tienda
+c.execute("INSERT INTO movimientos(fecha,articulo_id,bodega_id,tipo,cantidad,saldo) SELECT '2026-01-01',articulo_id,bodega_id,'VENTA_POS',"
+          "-3-(SELECT COALESCE(SUM(m.cantidad),0) FROM movimientos m WHERE m.bodega_id=s.bodega_id AND m.articulo_id=s.articulo_id),-3 "
+          "FROM stock s WHERE cantidad=-3")
+c.commit()
+z = D("GET", "/mantenimiento/stock-cero")
+assert z["articulos"] > 0 and len(z["bodegas"]) > 1 and any(b["negativos"] for b in z["bodegas"])
+D("POST", "/mantenimiento/stock-cero", {"bodega": "0"}, 400)  # sin escribir CERO no hace nada
+r = D("POST", "/mantenimiento/stock-cero", {"bodega": "0", "confirmar": "CERO"})
+assert [b["bodega_id"] for b in r["bodegas"]] == [0]
+assert c.execute("SELECT COUNT(*) FROM stock WHERE bodega_id=0 AND ABS(cantidad)>0.000001").fetchone()[0] == 0
+assert c.execute("SELECT COUNT(*) FROM stock WHERE bodega_id<>0 AND ABS(cantidad)>0.000001").fetchone()[0] > 0  # las tiendas no se tocan
+D("POST", "/mantenimiento/stock-cero", {"bodega": "TODAS", "confirmar": "CERO"})
+assert c.execute("SELECT COUNT(*) FROM stock WHERE ABS(cantidad)>0.000001").fetchone()[0] == 0
+for r in c.execute("SELECT bodega_id, articulo_id FROM stock").fetchall():  # el historial sigue cuadrando: suma de movimientos = 0
+    casi(c.execute("SELECT COALESCE(SUM(cantidad),0) FROM movimientos WHERE bodega_id=? AND articulo_id=?", r).fetchone()[0], 0)
+assert c.execute("SELECT COUNT(*) FROM movimientos WHERE tipo='AJUSTE_CERO' AND saldo=0").fetchone()[0] == z["articulos"]
+assert any(h["nombre"] == "Stock en cero" for h in D("GET", "/mantenimiento/historial"))
+D("POST", "/mantenimiento/stock-cero", {"bodega": "TODAS", "confirmar": "CERO"}, 400)  # ya está todo en cero
 c.close()
 srv.shutdown()
 print("TODO OK")

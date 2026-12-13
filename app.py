@@ -202,6 +202,11 @@ CREATE TABLE IF NOT EXISTS fudo_stock_envios(despacho_id INTEGER PRIMARY KEY REF
   estado TEXT NOT NULL, items TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '', actualizado TEXT NOT NULL, manual INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS fudo_sincronizaciones(id INTEGER PRIMARY KEY, tienda_id INTEGER NOT NULL REFERENCES tiendas(id), fecha TEXT NOT NULL,
   creado TEXT NOT NULL, usuario_id INTEGER REFERENCES usuarios(id), estado TEXT NOT NULL DEFAULT 'VIGENTE', detalle TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS consumos_tienda(id INTEGER PRIMARY KEY, referencia TEXT NOT NULL UNIQUE, fecha TEXT NOT NULL,
+  tienda_id INTEGER NOT NULL REFERENCES tiendas(id), motivo TEXT NOT NULL, responsable TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'VIGENTE', creado TEXT NOT NULL, anulado TEXT, obs_anulacion TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS consumo_tienda_items(consumo_id INTEGER NOT NULL REFERENCES consumos_tienda(id), articulo_id INTEGER NOT NULL REFERENCES articulos(id),
+  cantidad REAL NOT NULL, costo_unit REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS pos_inventarios(referencia TEXT PRIMARY KEY, inventario_id INTEGER NOT NULL REFERENCES inventarios(id));
 CREATE TABLE IF NOT EXISTS pos_mermas(referencia TEXT NOT NULL, merma_id INTEGER NOT NULL REFERENCES mermas(id), PRIMARY KEY(referencia, merma_id));
 CREATE TABLE IF NOT EXISTS pos_compras(referencia TEXT PRIMARY KEY, compra_id INTEGER NOT NULL REFERENCES compras(id));
@@ -1459,7 +1464,7 @@ def articulos_editar(c, i):
     return {"ok": True}
 
 
-RELACIONES_ARTICULO = (("movimientos", "movimientos en el historial"), ("compra_items", "compras"), ("devolucion_items", "devoluciones a proveedores"), ("salida_interna_items", "devoluciones de tiendas o consumos internos"), ("historial_precios", "historial de precios"),
+RELACIONES_ARTICULO = (("movimientos", "movimientos en el historial"), ("compra_items", "compras"), ("devolucion_items", "devoluciones a proveedores"), ("salida_interna_items", "devoluciones de tiendas o consumos internos"), ("consumo_tienda_items", "consumos internos de tiendas"), ("historial_precios", "historial de precios"),
                        ("producciones", "producciones"), ("despacho_items", "guías de despacho"), ("mermas", "mermas"), ("salidas_tienda", "ventas o consumos de tienda"),
                        ("recetas", "una receta propia"), ("receta_items", "recetas donde es ingrediente"), ("fudo_equivalencias", "equivalencias con insumos de Fudo"))
 
@@ -1494,6 +1499,7 @@ CONVERSION_UNIDAD = (
     ("historial_precios", (), ("precio",), "articulo_id=?"),
     ("despacho_items", ("cantidad", "recibido"), ("precio",), "articulo_id=?"),
     ("salida_interna_items", ("cantidad",), ("costo_unit",), "articulo_id=?"),
+    ("consumo_tienda_items", ("cantidad",), ("costo_unit",), "articulo_id=?"),
     ("mermas", ("cantidad",), ("costo_unit",), "articulo_id=?"),
     ("salidas_tienda", ("cantidad",), (), "articulo_id=?"),
     ("inventario_items", ("stock_sistema", "conteo", "diferencia"), (), "articulo_id=?"),
@@ -1505,7 +1511,7 @@ CONVERSION_UNIDAD = (
 NOMBRES_CONVERSION = {"stock": "saldos de stock por bodega", "movimientos": "movimientos del historial", "compra_items": "líneas de compras",
                       "devolucion_items": "líneas de devoluciones a proveedores", "historial_precios": "precios del historial",
                       "despacho_items": "líneas de guías de despacho", "salida_interna_items": "líneas de devoluciones de tiendas y consumos",
-                      "mermas": "mermas", "salidas_tienda": "ventas o consumos de tienda", "inventario_items": "líneas de tomas de inventario",
+                      "consumo_tienda_items": "líneas de consumos internos de tiendas", "mermas": "mermas", "salidas_tienda": "ventas o consumos de tienda", "inventario_items": "líneas de tomas de inventario",
                       "producciones": "producciones", "recetas": "receta propia (rendimiento)", "receta_items": "recetas donde es ingrediente",
                       "fudo_equivalencias": "equivalencias con Fudo"}
 
@@ -1575,8 +1581,47 @@ def mantenimiento_unidad(c, i):
 
 @ruta("GET", "/api/mantenimiento/historial", "config", 2, accion="mantenimiento")
 def mantenimiento_historial(c):
-    return rows(c.db, """SELECT e.fecha, e.detalle, a.codigo, a.nombre, u.nombre usuario FROM ediciones e JOIN articulos a ON a.id=e.doc_id
-        LEFT JOIN usuarios u ON u.id=e.usuario_id WHERE e.doc_tipo='ARTICULO' ORDER BY e.id DESC LIMIT 100""")
+    return rows(c.db, """SELECT e.fecha, e.detalle, COALESCE(a.codigo, '') codigo, COALESCE(a.nombre, 'Stock en cero') nombre, u.nombre usuario
+        FROM ediciones e LEFT JOIN articulos a ON a.id=e.doc_id AND e.doc_tipo='ARTICULO'
+        LEFT JOIN usuarios u ON u.id=e.usuario_id WHERE e.doc_tipo IN ('ARTICULO','STOCK_CERO') ORDER BY e.id DESC LIMIT 100""")
+
+
+# Dejar el stock en cero (ej. para partir de nuevo después de las pruebas): cada artículo con stock distinto de cero queda
+# en cero con un movimiento AJUSTE_CERO en su historial (no se borra nada). Después se carga el stock real con un inventario.
+def plan_stock_cero(db, bodega):
+    filtro, args = ("", []) if bodega in (None, "", "TODAS") else (" AND s.bodega_id=?", [entero(bodega, "la bodega")])
+    filas = rows(db, f"SELECT s.bodega_id, s.articulo_id, s.cantidad FROM stock s JOIN articulos a ON a.id=s.articulo_id "
+                     f"WHERE ABS(s.cantidad) > 0.000001{filtro} ORDER BY s.bodega_id, s.articulo_id", *args)
+    resumen = {}
+    for f in filas:
+        r = resumen.setdefault(f["bodega_id"], {"bodega_id": f["bodega_id"], "bodega": nombre_bodega(db, f["bodega_id"]), "articulos": 0, "negativos": 0})
+        r["articulos"] += 1
+        r["negativos"] += f["cantidad"] < 0
+    return filas, list(resumen.values())
+
+
+@ruta("GET", "/api/mantenimiento/stock-cero", "config", 2, accion="mantenimiento")
+def mantenimiento_stock_cero_ver(c):
+    filas, resumen = plan_stock_cero(c.db, c.q.get("bodega"))
+    return {"articulos": len(filas), "bodegas": resumen,
+            "opciones": [{"id": CENTRAL, "nombre": "Bodega central"}] + rows(c.db, "SELECT id, nombre FROM tiendas ORDER BY nombre")}
+
+
+@ruta("POST", "/api/mantenimiento/stock-cero", "config", 2, accion="mantenimiento")
+def mantenimiento_stock_cero(c):
+    if c.body.get("confirmar") != "CERO":
+        raise ApiError(400, "Para dejar el stock en cero, escribe CERO en la confirmación.")
+    filas, resumen = plan_stock_cero(c.db, c.body.get("bodega"))
+    if not filas:
+        raise ApiError(400, "No hay stock distinto de cero en esa bodega.")
+    cuando = f"{ahora_dt():%Y-%m-%d %H:%M:%S}"
+    for f in filas:
+        mover(c.db, f["articulo_id"], f["bodega_id"], -f["cantidad"], "AJUSTE_CERO", c.uid, cuando, "MANT", None,
+              "Stock en cero", obs="Mantenimiento: stock en cero", negativo=True)
+    for r in resumen:
+        registrar_edicion(c.db, c.uid, "STOCK_CERO", r["bodega_id"],
+                          [f"{r['bodega']}: {r['articulos']} artículo(s) quedaron en cero" + (f" ({r['negativos']} estaban negativos)" if r["negativos"] else "")])
+    return {"ok": True, "articulos": len(filas), "bodegas": resumen}
 
 
 # ---------------------------------------------------------------- recetas y producción
@@ -3182,7 +3227,8 @@ def pos_movimientos(c):
 
 
 POS_DOCUMENTOS = {"DESPACHO": "despachos", "MERMA": "mermas", "SALIDA": "salidas_tienda", "SALIDA_INTERNA": "salidas_internas",
-                  "INVENTARIO": "inventarios", "POS": "pos_consumos", "POS_TRF": "pos_transferencias", "FUDO_VENTA": "fudo_sincronizaciones"}
+                  "INVENTARIO": "inventarios", "POS": "pos_consumos", "POS_TRF": "pos_transferencias", "FUDO_VENTA": "fudo_sincronizaciones",
+                  "CONSUMO_TIENDA": "consumos_tienda"}
 
 
 @ruta("GET", "/api/pos/documento", publica=True)
@@ -3220,6 +3266,10 @@ def pos_documento(c):
     elif tipo == "INVENTARIO":
         titulo = f"Toma de inventario N° {did}"
         campos = [["Bodega", nombre_tienda(doc["bodega_id"])], ["Cerrada", doc["cerrado"] or "—"]]
+    elif tipo == "CONSUMO_TIENDA":
+        titulo = f"Consumo interno N° {did}"
+        obs = doc["motivo"]
+        campos = [["Tienda", nombre_tienda(doc["tienda_id"])], ["Responsable", doc["responsable"]]]
     elif tipo == "FUDO_VENTA":
         titulo = f"Ventas Fudo N° {did}"
         campos = [["Tienda", nombre_tienda(doc["tienda_id"])], ["Sincronizada", doc["creado"]]]
@@ -3430,6 +3480,91 @@ def pos_mermas_anular(c):
     if motivo or d.get("responsable"):
         registrar_edicion(c.db, None, "MERMA", mid, [f"Anulada en el POS por {txt(d.get('responsable'), 'El responsable', False, 100) or 'la tienda'}"
                                                      + (f": {motivo}" if motivo else "")])
+    return {"ok": True}
+
+
+# ---- consumos internos de la tienda registrados en el POS: insumos que se gastan sin ser parte de una receta
+# (aseo, limpieza, desechables de uso interno). Bajan el stock de la tienda; se pueden anular.
+
+SQL_SIN_RECETA = "NOT EXISTS (SELECT 1 FROM receta_items ri WHERE ri.articulo_id=a.id)"
+
+
+@ruta("GET", "/api/pos/consumos-internos", publica=True)
+def pos_consumos_internos_lista(c):
+    """Consumos internos de la tienda en el rango y los artículos que se pueden consumir (insumos de la tienda
+    que no son ingrediente de ninguna receta de producción; el POS además quita los de sus recetas de venta)."""
+    pos_autorizar(c)
+    tid = pos_tienda(c.db, c.q.get("tienda_id"))
+    d, h = c.rango(30)
+    docs = rows(c.db, """SELECT id, fecha, motivo, responsable, estado, creado, anulado, obs_anulacion, referencia FROM consumos_tienda
+        WHERE tienda_id=? AND fecha BETWEEN ? AND ? ORDER BY fecha DESC, id DESC LIMIT 300""", tid, d, h)
+    for x in docs:
+        x["items"] = rows(c.db, """SELECT i.articulo_id, a.codigo, a.nombre, u.abreviatura unidad, i.cantidad, i.costo_unit,
+            ROUND(i.cantidad*i.costo_unit,2) valor FROM consumo_tienda_items i JOIN articulos a ON a.id=i.articulo_id
+            JOIN unidades u ON u.id=a.unidad_id WHERE i.consumo_id=? ORDER BY a.nombre""", x["id"])
+        x["valor"] = round(sum(i["valor"] for i in x["items"]), 2)
+    articulos = rows(c.db, f"""SELECT a.id articulo_id, a.codigo, a.nombre, u.abreviatura unidad, COALESCE(cat.nombre,'') categoria,
+        COALESCE(s.cantidad,0) cantidad FROM articulos a JOIN unidades u ON u.id=a.unidad_id LEFT JOIN categorias cat ON cat.id=a.categoria_id
+        LEFT JOIN stock s ON s.articulo_id=a.id AND s.bodega_id=?
+        WHERE a.activo=1 AND a.tipo<>'PRODUCTO' AND a.desechable=1 AND {SQL_SIN_RECETA} ORDER BY cat.nombre, a.nombre""", tid)
+    return {"consumos": docs, "articulos": articulos, "desde": d, "hasta": h}
+
+
+@ruta("POST", "/api/pos/consumos-internos", publica=True)
+def pos_consumos_internos_crear(c):
+    """Un consumo interno con una o varias líneas: todo o nada, idempotente por referencia. Como las mermas del POS,
+    se aplica aunque el stock de la tienda quede negativo (el consumo ya ocurrió)."""
+    pos_autorizar(c)
+    d = c.body
+    ref = pos_referencia(d.get("referencia"))
+    previo = row(c.db, "SELECT id FROM consumos_tienda WHERE referencia=?", ref)
+    if previo:
+        return {"ok": True, "repetido": True, "id": previo["id"]}
+    tid = pos_tienda(c.db, d.get("tienda_id"))
+    fecha, cuando = fecha_pos(d)
+    motivo = txt(d.get("motivo"), "El motivo", True, 200)
+    responsable = txt(d.get("responsable"), "El responsable", False, 100)
+    items = d.get("items")
+    if not isinstance(items, list) or not items or len(items) > 100:
+        raise ApiError(400, "Agrega al menos un artículo al consumo.")
+    netos = {}
+    for i in items:
+        if not isinstance(i, dict):
+            raise ApiError(400, "Detalle inválido.")
+        aid = entero(i.get("articulo_id"), "el artículo en cada línea")
+        a = row(c.db, f"SELECT a.id, a.nombre FROM articulos a WHERE a.id=? AND a.activo=1 AND a.tipo<>'PRODUCTO' AND a.desechable=1", aid)
+        if not a:
+            raise ApiError(404, f"Artículo {aid} no encontrado o no es un insumo de la tienda.")
+        if row(c.db, "SELECT 1 x FROM receta_items WHERE articulo_id=? LIMIT 1", aid):
+            raise ApiError(400, f"{a['nombre']} es ingrediente de una receta: su consumo se descuenta con las ventas.")
+        netos[aid] = round(netos.get(aid, 0) + num(i.get("cantidad"), "La cantidad", 0, True), 5)
+    cid = c.db.execute("INSERT INTO consumos_tienda(referencia,fecha,tienda_id,motivo,responsable,creado) VALUES(?,?,?,?,?,?)",
+                       (ref, fecha, tid, motivo, responsable, f"{ahora_dt():%Y-%m-%d %H:%M:%S}")).lastrowid
+    nota = " · ".join(x for x in ("POS", responsable, motivo) if x)
+    for aid, cant in netos.items():
+        c.db.execute("INSERT INTO consumo_tienda_items VALUES(?,?,?,?)", (cid, aid, cant, costo_teorico(c.db, aid)))
+        mover(c.db, aid, tid, -cant, "CONSUMO_TIENDA", None, cuando, "CONSUMO_TIENDA", cid, f"Consumo interno #{cid} (POS)", obs=nota, negativo=True)
+    return {"ok": True, "id": cid, "lineas": len(netos)}
+
+
+@ruta("POST", "/api/pos/consumos-internos/anular", publica=True)
+def pos_consumos_internos_anular(c):
+    """Anula un consumo interno: el stock vuelve a la tienda. Anular dos veces no hace nada."""
+    pos_autorizar(c)
+    d = c.body
+    tid = pos_tienda(c.db, d.get("tienda_id"))
+    cid = entero(d.get("consumo_id"), "el consumo")
+    doc = row(c.db, "SELECT * FROM consumos_tienda WHERE id=? AND tienda_id=?", cid, tid)
+    if not doc:
+        raise ApiError(404, "Consumo no encontrado para esta tienda.")
+    if doc["estado"] == "ANULADO":
+        return {"ok": True, "repetido": True}
+    cuando = fecha_hora_valida(d.get("fecha_hora")) or f"{ahora_dt():%Y-%m-%d %H:%M:%S}"
+    anular(c.db, None, "consumos_tienda", "CONSUMO_TIENDA", cid, negativo=True, cuando=cuando)
+    quien = txt(d.get("responsable"), "El responsable", False, 100)
+    motivo = txt(d.get("motivo"), "El motivo", False, 200)
+    c.db.execute("UPDATE consumos_tienda SET anulado=?, obs_anulacion=? WHERE id=?",
+                 (cuando, " · ".join(x for x in (quien, motivo) if x), cid))
     return {"ok": True}
 
 
@@ -3861,9 +3996,9 @@ TIPOS_MOV_NOMBRE = {
     "RECEPCION_TIENDA": "Recepción en tienda", "MERMA": "Merma", "INVENTARIO": "Toma de inventario", "VENTA": "Venta (POS)",
     "CONSUMO_INTERNO": "Consumo interno", "ANULACION": "Anulación", "AJUSTE_ADMIN": "Actualización de stock",
     "DEVOLUCION_PROVEEDOR": "Devolución a proveedor", "DEVOLUCION_TIENDA": "Devolución de tienda", "RECEPCION_CENTRAL": "Recepción en central",
-    "CONSUMO_CENTRAL": "Consumo interno central", "VENTA_FUDO": "Ventas en Fudo", "TRANSFERENCIA_SALIDA": "Transferencia enviada",
+    "CONSUMO_CENTRAL": "Consumo interno central", "CONSUMO_TIENDA": "Consumo interno de tienda (POS)", "VENTA_FUDO": "Ventas en Fudo", "TRANSFERENCIA_SALIDA": "Transferencia enviada",
     "TRANSFERENCIA_ENTRADA": "Transferencia recibida", "FALTANTE_DESPACHO": "Faltante de despacho",
-    "ENTRADA_CAMBIO": "Entrada por cambio (POS)", "SALIDA_CAMBIO": "Salida por cambio (POS)",
+    "ENTRADA_CAMBIO": "Entrada por cambio (POS)", "SALIDA_CAMBIO": "Salida por cambio (POS)", "AJUSTE_CERO": "Stock en cero (mantenimiento)",
     "EDICION_COMPRA": "Edición de compra", "EDICION_DESPACHO": "Edición de guía", "AJUSTE_RECEPCION": "Corrección de recepción (POS)",
 }
 
