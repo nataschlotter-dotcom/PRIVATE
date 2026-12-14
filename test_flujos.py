@@ -1553,6 +1553,7 @@ c.execute("INSERT INTO movimientos(fecha,articulo_id,bodega_id,tipo,cantidad,sal
           "-3-(SELECT COALESCE(SUM(m.cantidad),0) FROM movimientos m WHERE m.bodega_id=s.bodega_id AND m.articulo_id=s.articulo_id),-3 "
           "FROM stock s WHERE cantidad=-3")
 c.commit()
+antes_cero = {(b, a): q for b, a, q in c.execute("SELECT bodega_id, articulo_id, cantidad FROM stock WHERE ABS(cantidad)>0.000001")}
 z = D("GET", "/mantenimiento/stock-cero")
 assert z["articulos"] > 0 and len(z["bodegas"]) > 1 and any(b["negativos"] for b in z["bodegas"])
 D("POST", "/mantenimiento/stock-cero", {"bodega": "0"}, 400)  # sin escribir CERO no hace nada
@@ -1567,6 +1568,21 @@ for r in c.execute("SELECT bodega_id, articulo_id FROM stock").fetchall():  # el
 assert c.execute("SELECT COUNT(*) FROM movimientos WHERE tipo='AJUSTE_CERO' AND saldo=0").fetchone()[0] == z["articulos"]
 assert any(h["nombre"] == "Stock en cero" for h in D("GET", "/mantenimiento/historial"))
 D("POST", "/mantenimiento/stock-cero", {"bodega": "TODAS", "confirmar": "CERO"}, 400)  # ya está todo en cero
+# Deshacer: cada vez que se dejó en cero se puede revertir y el stock vuelve a lo que tenía
+veces = D("GET", "/mantenimiento/stock-cero/historial")
+assert len(veces) in (1, 2) and not any(v["deshecho"] for v in veces)  # (las dos de la prueba pueden caer en el mismo segundo)
+assert sum(v["articulos"] for v in veces) == z["articulos"]
+for v in veces:
+    D("POST", "/mantenimiento/stock-cero/deshacer", {"fecha": v["fecha"]})
+    D("POST", "/mantenimiento/stock-cero/deshacer", {"fecha": v["fecha"]}, 409)  # dos veces no
+assert all(v["deshecho"] for v in D("GET", "/mantenimiento/stock-cero/historial"))
+despues = {(b, a): q for b, a, q in c.execute("SELECT bodega_id, articulo_id, cantidad FROM stock WHERE ABS(cantidad)>0.000001")}
+assert despues.keys() == antes_cero.keys()
+for k, q in antes_cero.items():
+    casi(despues[k], q)
+for r in c.execute("SELECT bodega_id, articulo_id, cantidad FROM stock").fetchall():  # y el historial sigue cuadrando
+    casi(c.execute("SELECT COALESCE(SUM(cantidad),0) FROM movimientos WHERE bodega_id=? AND articulo_id=?", r[:2]).fetchone()[0], r[2])
+D("POST", "/mantenimiento/stock-cero/deshacer", {"fecha": "2000-01-01 00:00:00"}, 404)
 c.close()
 srv.shutdown()
 print("TODO OK")

@@ -12,7 +12,7 @@ const TIPOS_MOV = {
   VENTA_FUDO: ['Ventas en Fudo', ''], TRANSFERENCIA_SALIDA: ['Transferencia enviada a otra tienda', ''], TRANSFERENCIA_ENTRADA: ['Transferencia recibida de otra tienda', 'bien'],
   FALTANTE_DESPACHO: ['Faltante de despacho (vuelve a la central)', 'alerta'],
   AJUSTE_RECEPCION: ['Corrección de recepción (POS)', 'alerta'],
-  ENTRADA_CAMBIO: ['Entrada por cambio de producto (POS)', 'bien'], SALIDA_CAMBIO: ['Salida por cambio de producto (POS)', ''], AJUSTE_CERO: ['Stock en cero (mantenimiento)', ''],
+  ENTRADA_CAMBIO: ['Entrada por cambio de producto (POS)', 'bien'], SALIDA_CAMBIO: ['Salida por cambio de producto (POS)', ''], AJUSTE_CERO: ['Stock en cero (mantenimiento)', ''], REVERSA_CERO: ['Deshace stock en cero (mantenimiento)', 'bien'],
   EDICION_COMPRA: ['Edición de compra', 'dorada'], EDICION_DESPACHO: ['Edición de guía', 'dorada'],
 };
 // Historial de cambios de un documento editado (compra o guía)
@@ -2266,6 +2266,23 @@ Vistas.mantenimiento = async v => {
     </div><div class="z-plan"></div>
     <label class="campo"><span>Para confirmar, escribe <b>CERO</b></span><input name="confirmar" autocomplete="off"></label>
     <div class="error" hidden></div><div class="modal-pie"><button class="btn peligro">Dejar en cero</button></div></form>`;
+  // Veces que se dejó el stock en cero, con la opción de deshacerlas (recupera el stock que había)
+  const zh = await api('GET', '/mantenimiento/stock-cero/historial');
+  if (zh.length) {
+    z.insertAdjacentHTML('beforeend', `<h3 style="font-size:14px;margin:18px 0 6px">Veces que se dejó en cero</h3>
+      <p class="tenue" style="margin:0 0 6px">Deshacer recupera el stock que había antes del cero. Lo que se movió después (ventas, guías, mermas…) se mantiene.</p>
+      <div class="tabla-marco"><table><thead><tr><th>Fecha</th><th>Bodegas</th><th class="n">Artículos</th><th></th></tr></thead><tbody>
+      ${zh.map(x => `<tr><td>${fFecha(x.fecha)}</td><td>${x.detalle.map(d => `${esc(d.bodega)} (${fNum(d.articulos)})`).join(', ')}</td>
+        <td class="n">${fNum(x.articulos)}</td><td class="n">${x.deshecho ? '<span class="tenue">Deshecho</span>'
+          : `<button type="button" class="btn primario z-deshacer" data-fecha="${esc(x.fecha)}">Deshacer</button>`}</td></tr>`).join('')}</tbody></table></div>`);
+    $$('.z-deshacer', z).forEach(b => b.addEventListener('click', () => {
+      const x = zh.find(y => y.fecha === b.dataset.fecha);
+      confirmar('Deshacer stock en cero', `Se recupera el stock de ${fNum(x.articulos)} artículo(s) que quedaron en cero el ${fFecha(x.fecha)}. Cada uno vuelve a lo que tenía, más lo que se movió después. ¿Continuar?`, async () => {
+        const r = await api('POST', '/mantenimiento/stock-cero/deshacer', { fecha: x.fecha });
+        aviso(`Listo: se recuperó el stock de ${fNum(r.articulos)} artículo(s).`); render();
+      }, 'Deshacer');
+    }));
+  }
   const zf = $('.z-form', z), zerr = $('.error', zf);
   const zPlan = async () => {
     const p = await api('GET', '/mantenimiento/stock-cero' + qs({ bodega: zf.bodega.value }));

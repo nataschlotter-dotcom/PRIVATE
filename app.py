@@ -1624,6 +1624,43 @@ def mantenimiento_stock_cero(c):
     return {"ok": True, "articulos": len(filas), "bodegas": resumen}
 
 
+# Deshacer un "stock en cero": cada movimiento AJUSTE_CERO de esa vez se revierte con uno REVERSA_CERO por la cantidad
+# contraria. El stock queda como si el cero no se hubiera hecho: lo de antes más lo que se movió después (ventas, guías…).
+def _ref_reversa_cero(fecha):
+    return f"Deshace stock en cero {fecha}"
+
+
+@ruta("GET", "/api/mantenimiento/stock-cero/historial", "config", 2, accion="mantenimiento")
+def mantenimiento_stock_cero_historial(c):
+    veces = rows(c.db, """SELECT fecha, COUNT(*) articulos, COUNT(DISTINCT bodega_id) bodegas FROM movimientos
+        WHERE tipo='AJUSTE_CERO' GROUP BY fecha ORDER BY fecha DESC LIMIT 50""")
+    for v in veces:
+        v["deshecho"] = bool(row(c.db, "SELECT 1 x FROM movimientos WHERE tipo='REVERSA_CERO' AND referencia=? LIMIT 1", _ref_reversa_cero(v["fecha"])))
+        v["detalle"] = [{"bodega": nombre_bodega(c.db, r["bodega_id"]), "articulos": r["n"]} for r in rows(c.db,
+            "SELECT bodega_id, COUNT(*) n FROM movimientos WHERE tipo='AJUSTE_CERO' AND fecha=? GROUP BY bodega_id ORDER BY bodega_id", v["fecha"])]
+    return veces
+
+
+@ruta("POST", "/api/mantenimiento/stock-cero/deshacer", "config", 2, accion="mantenimiento")
+def mantenimiento_stock_cero_deshacer(c):
+    fecha = str(c.body.get("fecha") or "")
+    movs = rows(c.db, "SELECT * FROM movimientos WHERE tipo='AJUSTE_CERO' AND fecha=? ORDER BY id", fecha)
+    if not movs:
+        raise ApiError(404, "No se encontró esa vez de «stock en cero».")
+    ref = _ref_reversa_cero(fecha)
+    if row(c.db, "SELECT 1 x FROM movimientos WHERE tipo='REVERSA_CERO' AND referencia=? LIMIT 1", ref):
+        raise ApiError(409, "Ese «stock en cero» ya se deshizo.")
+    cuando = f"{ahora_dt():%Y-%m-%d %H:%M:%S}"
+    resumen = {}
+    for m in movs:
+        mover(c.db, m["articulo_id"], m["bodega_id"], -m["cantidad"], "REVERSA_CERO", c.uid, cuando, "MANT", None, ref,
+              costo=m["costo_unit"], obs=f"Mantenimiento: se deshace el stock en cero del {fecha}", negativo=True)
+        resumen[m["bodega_id"]] = resumen.get(m["bodega_id"], 0) + 1
+    for b, n in resumen.items():
+        registrar_edicion(c.db, c.uid, "STOCK_CERO", b, [f"{nombre_bodega(c.db, b)}: se deshizo el stock en cero del {fecha} ({n} artículo(s) recuperados)"])
+    return {"ok": True, "articulos": len(movs), "bodegas": len(resumen)}
+
+
 # ---------------------------------------------------------------- recetas y producción
 
 def max_producible(db, r):
@@ -3998,7 +4035,7 @@ TIPOS_MOV_NOMBRE = {
     "DEVOLUCION_PROVEEDOR": "Devolución a proveedor", "DEVOLUCION_TIENDA": "Devolución de tienda", "RECEPCION_CENTRAL": "Recepción en central",
     "CONSUMO_CENTRAL": "Consumo interno central", "CONSUMO_TIENDA": "Consumo interno de tienda (POS)", "VENTA_FUDO": "Ventas en Fudo", "TRANSFERENCIA_SALIDA": "Transferencia enviada",
     "TRANSFERENCIA_ENTRADA": "Transferencia recibida", "FALTANTE_DESPACHO": "Faltante de despacho",
-    "ENTRADA_CAMBIO": "Entrada por cambio (POS)", "SALIDA_CAMBIO": "Salida por cambio (POS)", "AJUSTE_CERO": "Stock en cero (mantenimiento)",
+    "ENTRADA_CAMBIO": "Entrada por cambio (POS)", "SALIDA_CAMBIO": "Salida por cambio (POS)", "AJUSTE_CERO": "Stock en cero (mantenimiento)", "REVERSA_CERO": "Deshace stock en cero (mantenimiento)",
     "EDICION_COMPRA": "Edición de compra", "EDICION_DESPACHO": "Edición de guía", "AJUSTE_RECEPCION": "Corrección de recepción (POS)",
 }
 
