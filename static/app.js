@@ -1342,7 +1342,7 @@ Vistas.mermas = async v => {
 };
 
 /* ---------- Bodegas ---------- */
-let bodegaSel = null, seccionSel = '', clasifSel = '';
+let bodegaSel = null, seccionSel = '', clasifSel = '', soloConStock = false;
 Vistas.bodegas = async v => {
   const resumen = await api('GET', '/bodegas/resumen');
   const opts = bodegasOp();
@@ -1357,12 +1357,24 @@ Vistas.bodegas = async v => {
   if (bodegaSel === null) { v.insertAdjacentHTML('beforeend', '<div class="tarjeta vacio">Aún no hay tiendas.</div>'); return; }
   const c = v.appendChild(Object.assign(document.createElement('div'), { className: 'tarjeta' }));
   const todas = bodegaSel === 0 ? central : await api('GET', '/bodegas/stock' + qs({ bodega: bodegaSel }));
-  const verClasif = bodegaSel === 0 && seccionSel === 'PUNTO_VENTA';
-  const filas = (bodegaSel === 0 && seccionSel ? todas.filter(a => seccionDe(a) === seccionSel) : todas).filter(a => !verClasif || !clasifSel || a.categoria === clasifSel);
-  c.innerHTML = `<div class="filtros"><label>Bodega<select id="sb">${opciones(opts, bodegaSel)}</select></label>${bodegaSel === 0 ? `<label>Sección<select id="ss">${opciones(SECCIONES, seccionSel, 'Todas las secciones')}</select></label>` : ''}${verClasif ? `<label>Clasificación<select id="sc">${opciones(S.cat.categorias.filter(x => x.punto_venta).map(x => ({ id: x.nombre, nombre: x.nombre })), clasifSel, 'Todas')}</select></label>` : ''}${bodegaSel && can('bodegas', 2) ? '<button class="btn primario" id="sal">Registrar venta o consumo</button>' : ''}</div><div id="tb"></div>`;
+  // Filtros en cualquier bodega: tipo de artículo (las pestañas de Productos e insumos) y categoría de ese tipo, con cuántos hay
+  const tipos = TIPOS_CONTEO.filter(t => todas.some(a => tipoConteo(a) === t.id));
+  if (seccionSel && !tipos.some(t => t.id === seccionSel)) seccionSel = '';
+  const delTipo = seccionSel ? todas.filter(a => tipoConteo(a) === seccionSel) : todas;
+  const cats = [...new Set(delTipo.map(a => a.categoria || 'Sin categoría'))].sort((x, y) => x.localeCompare(y));
+  if (clasifSel && !cats.includes(clasifSel)) clasifSel = '';
+  const filas = (clasifSel ? delTipo.filter(a => (a.categoria || 'Sin categoría') === clasifSel) : delTipo).filter(a => !soloConStock || a.cantidad > 0);
+  const nCat = x => delTipo.filter(a => (a.categoria || 'Sin categoría') === x).length;
+  c.innerHTML = `<div class="filtros"><label>Bodega<select id="sb">${opciones(opts, bodegaSel)}</select></label>
+    <label>Tipo<select id="ss">${opciones(tipos.map(t => ({ id: t.id, nombre: `${t.nombre} (${todas.filter(a => tipoConteo(a) === t.id).length})` })), seccionSel, `Todos (${todas.length})`)}</select></label>
+    <label>Categoría<select id="sc">${opciones(cats.map(x => ({ id: x, nombre: `${x} (${nCat(x)})` })), clasifSel, `Todas (${delTipo.length})`)}</select></label>
+    <label class="check"><input type="checkbox" id="scs" ${soloConStock ? 'checked' : ''}> Solo con stock</label>
+    ${bodegaSel && can('bodegas', 2) ? '<button class="btn primario" id="sal">Registrar venta o consumo</button>' : ''}</div>
+    <p class="nota" id="st-res">${fNum(filas.length)} artículo(s) · ${fNum(filas.filter(a => a.cantidad > 0 && bodegaSel === 0 && a.cantidad < a.stock_minimo).length)} bajo mínimo · valor a costo <b>${fPeso(filas.reduce((t, a) => t + Math.max(a.cantidad, 0) * a.costo, 0))}</b></p><div id="tb"></div>`;
   $('#sb', c).addEventListener('change', e => { bodegaSel = Number(e.target.value); render(); });
-  $('#ss', c)?.addEventListener('change', e => { seccionSel = e.target.value; render(); });
-  $('#sc', c)?.addEventListener('change', e => { clasifSel = e.target.value; render(); });
+  $('#ss', c).addEventListener('change', e => { seccionSel = e.target.value; clasifSel = ''; render(); });
+  $('#sc', c).addEventListener('change', e => { clasifSel = e.target.value; render(); });
+  $('#scs', c).addEventListener('change', e => { soloConStock = e.target.checked; render(); });
   tabla($('#tb', c), { filas, csv: 'bodega', vacio: 'Sin artículos.', cols: [
     { t: 'Código', v: r => r.codigo }, { t: 'Artículo', v: r => r.nombre }, { t: 'Clasificación', v: r => claseArticulo(r) }, { t: 'Categoría', v: r => r.categoria },
     { t: 'Stock', n: 1, v: r => r.cantidad, h: r => `${fCant(r.cantidad)} ${esc(r.unidad)}${r.cantidad <= 0 ? ' ' + etq('Sin stock', 'mal') : bodegaSel === 0 && r.cantidad < r.stock_minimo ? ' ' + etq('Bajo mínimo', 'mal') : ''}` },
