@@ -4112,6 +4112,54 @@ def informe_ventas(db, f):
     }
 
 
+def informe_puntos_venta(db, f):
+    """Por tienda: cuánto se vendió de cada artículo en el período (ventas del POS netas de anulaciones y cambios, más las
+    registradas a mano) y el stock que le queda a la tienda al cierre del período, con los días que alcanza a ese ritmo."""
+    fa, aa = filtro_articulo(f)
+    ft, at = (" AND m.bodega_id=?", [f["tienda"]]) if f["tienda"] is not None else ("", [])
+    filas = rows(db, f"""SELECT t.id tienda_id, t.nombre tienda, a.id articulo_id, a.codigo, a.nombre articulo, a.tipo, a.desechable,
+        ca.punto_venta, ca.nombre categoria, u.abreviatura unidad, ROUND(SUM(-m.cantidad),5) vendido, ROUND(SUM(-m.cantidad*m.costo_unit),2) valor
+        FROM movimientos m JOIN articulos a ON a.id=m.articulo_id JOIN categorias ca ON ca.id=a.categoria_id
+        JOIN unidades u ON u.id=a.unidad_id JOIN tiendas t ON t.id=m.bodega_id
+        WHERE (m.doc_tipo IN ('POS','FUDO_VENTA') OR (m.doc_tipo='SALIDA' AND m.tipo='VENTA'))
+        AND substr(m.fecha,1,10) BETWEEN ? AND ?{ft}{fa}
+        GROUP BY t.id, a.id HAVING ABS(SUM(m.cantidad)) > 1e-9 ORDER BY t.nombre, vendido DESC""", f["desde"], f["hasta"], *at, *aa)
+    dias = (date.fromisoformat(f["hasta"]) - date.fromisoformat(f["desde"])).days + 1
+    por_tienda = {}
+    for r in filas:
+        r["clase"] = "Producto" if r["tipo"] == "PRODUCTO" else "Insumo punto de venta" if r["punto_venta"] else "Desechable y aseo" if r["desechable"] else "Otro"
+        r["stock"] = stock_a_fecha(db, r["tienda_id"], r["articulo_id"], f["hasta"])
+        diario = r["vendido"] / dias if dias else 0
+        r["dias"] = round(max(r["stock"], 0) / diario, 1) if diario > 0 else None
+        r["estado"] = "Sin stock" if r["stock"] <= 1e-9 else "Alcanza para menos de 2 días" if r["dias"] is not None and r["dias"] < 2 else "OK"
+        t = por_tienda.setdefault(r["tienda_id"], {"tienda": r["tienda"], "articulos": 0, "productos": 0, "valor": 0, "sin_stock": 0})
+        t["articulos"] += 1
+        t["productos"] = round(t["productos"] + (r["vendido"] if r["tipo"] == "PRODUCTO" else 0), 5)
+        t["valor"] = round(t["valor"] + r["valor"], 2)
+        t["sin_stock"] += 1 if r["estado"] == "Sin stock" else 0
+    tiendas = sorted(por_tienda.values(), key=lambda x: -x["productos"])
+    hasta_txt = "hoy" if f["hasta"] == hoy_d().isoformat() else f["hasta"]
+    return {
+        "resumen": [{"t": "Productos vendidos (unidades)", "v": sum(t["productos"] for t in tiendas), "tipo": "num"},
+                    {"t": "Artículos distintos vendidos", "v": len({r["articulo_id"] for r in filas}), "tipo": "int"},
+                    {"t": "Tiendas con ventas", "v": len(tiendas), "tipo": "int"},
+                    {"t": "Vendidos que quedaron sin stock", "v": sum(t["sin_stock"] for t in tiendas), "tipo": "int"}],
+        "grafico": {"titulo": "Productos vendidos por tienda (unidades)", "tipo": "num", "filas": [{"nombre": t["tienda"], "valor": t["productos"]} for t in tiendas]},
+        "hojas": [
+            hoja("Vendido y stock que queda", [("Tienda", "tienda", "texto"), ("Código", "codigo", "texto"), ("Artículo", "articulo", "texto"),
+                                               ("Clase", "clase", "texto"), ("Categoría", "categoria", "texto"), ("Unidad", "unidad", "texto"),
+                                               ("Vendido", "vendido", "num"), ("Stock que queda", "stock", "num"), ("Días que alcanza", "dias", "num"),
+                                               ("Estado", "estado", "texto"), ("Valor vendido a costo", "valor", "peso")], filas, ("vendido", "valor")),
+            hoja("Por tienda", [("Tienda", "tienda", "texto"), ("Productos vendidos", "productos", "num"), ("Artículos distintos", "articulos", "int"),
+                                ("Quedaron sin stock", "sin_stock", "int"), ("Valor vendido a costo", "valor", "peso")], tiendas,
+                 ("productos", "articulos", "sin_stock", "valor")),
+        ],
+        "nota": f"Vendido: ventas del POS netas de anulaciones y cambios, más las ventas registradas a mano en Bodegas. Los productos con receta en el POS "
+                f"aparecen como los artículos que descuentan (ej. la galleta del galletón). Stock que queda: el de la tienda al cierre de {hasta_txt}. "
+                f"Días que alcanza: stock que queda ÷ venta diaria promedio del período ({dias} día(s)).",
+    }
+
+
 def stock_a_fecha(db, bodega, art_id, fecha):
     """Stock al cierre de 'fecha': el actual menos lo que se movió después (robusto ante movimientos con fecha anterior)."""
     despues = scalar(db, "SELECT SUM(cantidad) FROM movimientos WHERE articulo_id=? AND bodega_id=? AND substr(fecha,1,10)>?", art_id, bodega, fecha) or 0
@@ -4252,12 +4300,13 @@ def informe_compras(db, f):
     }
 
 
-INFORMES = {"ventas": ("Ventas y consumo de tiendas", informe_ventas), "inventario": ("Inventario valorizado", informe_inventario),
+INFORMES = {"ventas": ("Ventas y consumo de tiendas", informe_ventas), "puntos": ("Ventas por punto de venta", informe_puntos_venta),
+            "inventario": ("Inventario valorizado", informe_inventario),
             "produccion": ("Producción y despachos", informe_produccion), "compras": ("Compras por insumo", informe_compras)}
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-@ruta("GET", r"/api/informes/(ventas|inventario|produccion|compras)", "reportes")
+@ruta("GET", r"/api/informes/(ventas|puntos|inventario|produccion|compras)", "reportes")
 def informes(c, tipo):
     f = filtros_informe(c)
     titulo, fn = INFORMES[tipo]

@@ -1988,9 +1988,11 @@ const REP = {
 };
 
 /* ---------- Informes (pantalla con filtros + Excel) ---------- */
-const INFORMES = [['ventas', 'Ventas y consumo de tiendas'], ['inventario', 'Inventario valorizado'], ['produccion', 'Producción y despachos'], ['compras', 'Compras por insumo']];
+const INFORMES = [['ventas', 'Ventas y consumo de tiendas'], ['puntos', 'Ventas por punto de venta'], ['inventario', 'Inventario valorizado'], ['produccion', 'Producción y despachos'], ['compras', 'Compras por insumo']];
+// Atajos de fechas para los informes: [id, nombre, desde, hasta]; "Personalizado" deja elegir las fechas a mano
+const RANGOS_INF = () => [['hoy', 'Hoy', hoy(), hoy()], ['ayer', 'Ayer', haceDias(1), haceDias(1)], ['7d', 'Últimos 7 días', haceDias(6), hoy()], ['30d', 'Últimos 30 días', haceDias(29), hoy()]];
 let tabInf = 'ventas';
-const filtrosInf = { desde: haceDias(30), hasta: hoy(), tienda: '', categoria: '', articulo: '' };
+const filtrosInf = { desde: haceDias(29), hasta: hoy(), tienda: '', categoria: '', articulo: '' };  // = atajo "Últimos 30 días"
 const fmtInf = {
   texto: v => esc(v ?? ''), num: v => v == null ? '' : fCant(v), int: v => v == null ? '' : fNum(v), peso: v => v == null ? '' : fPeso(v),
   precio: v => v == null ? '' : fPrecio(v), pct: v => v == null ? '' : fPct(v), fecha: v => v ? fFecha(String(v).slice(0, 10)) : '',
@@ -2011,6 +2013,16 @@ Vistas.informes = async v => {
   const bodegas = tabInf === 'inventario' ? [{ id: 0, nombre: 'Bodega central' }, ...activas] : tabInf === 'compras' ? [] : activas;
   if (!bodegas.some(b => String(b.id) === String(filtrosInf.tienda))) filtrosInf.tienda = '';
   const etiquetaHasta = tabInf === 'inventario' ? 'Stock al' : 'Hasta';
+  // Atajos: Hoy, Ayer, 7 y 30 días; si las fechas no calzan con ninguno, queda marcado "Personalizado"
+  const rangos = RANGOS_INF(), actual = rangos.find(r => r[2] === filtrosInf.desde && r[3] === filtrosInf.hasta)?.[0] || 'pers';
+  const ch = v.appendChild(Object.assign(document.createElement('div'), { className: 'chips', style: 'margin:0 0 8px' }));
+  ch.innerHTML = [...rangos, ['pers', 'Personalizado']].map(r => `<button type="button" class="chip ${actual === r[0] ? 'activo' : ''}" data-rango="${r[0]}">${r[1]}</button>`).join('');
+  $$('[data-rango]', ch).forEach(b => b.addEventListener('click', () => {
+    const r = rangos.find(x => x[0] === b.dataset.rango);
+    if (!r) { $('input[name=desde]', v)?.focus(); return; }  // personalizado: se eligen las fechas abajo
+    for (const k of ['tienda', 'categoria', 'articulo']) { const el = v.querySelector(`[name=${k}]`); if (el) filtrosInf[k] = el.value; }
+    filtrosInf.desde = r[2]; filtrosInf.hasta = r[3]; render();
+  }));
   const fr = v.appendChild(document.createElement('form'));
   fr.className = 'filtros sobre-gris';
   fr.innerHTML = `<label>Desde<input type="date" name="desde" value="${filtrosInf.desde}"></label>
@@ -2044,7 +2056,10 @@ Vistas.informes = async v => {
     const t = z.appendChild(Object.assign(document.createElement('div'), { className: 'tarjeta' }));
     t.innerHTML = `<h2>${esc(h.nombre)}</h2><div></div><div class="inf-totales"></div>`;
     tabla(t.children[1], { filas: h.filas, vacio: 'Sin datos con estos filtros.', cols: h.columnas.map(c => ({
-      t: c.t, n: c.tipo !== 'texto', v: r => r[c.k] ?? '', h: r => fmtInf[c.tipo](r[c.k]) })) });
+      t: c.t, n: c.tipo !== 'texto', v: r => r[c.k] ?? '',
+      // el estado del stock se ve como etiqueta de color; el stock en cero o negativo, en rojo
+      h: r => c.k === 'estado' ? etq(r.estado, r.estado === 'OK' ? 'bien' : r.estado === 'Sin stock' ? 'mal' : 'alerta')
+        : c.k === 'stock' && tabInf === 'puntos' && r.stock <= 0 ? `<span class="neg">${fmtInf[c.tipo](r[c.k])}</span>` : fmtInf[c.tipo](r[c.k]) })) });
     if (h.totales.length && h.filas.length) {
       t.lastElementChild.innerHTML = '<b>Totales:</b> ' + h.totales.map(key => {
         const c = h.columnas.find(x => x.k === key);

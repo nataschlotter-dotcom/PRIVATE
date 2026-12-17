@@ -1214,6 +1214,21 @@ vt = A("GET", f"/informes/ventas{rango_inf}")
 esperado = c.execute("SELECT COALESCE(SUM(-cantidad*costo_unit),0) FROM movimientos WHERE doc_tipo IN ('POS','FUDO_VENTA') OR (doc_tipo='SALIDA' AND tipo='VENTA')").fetchone()[0]
 casi(sum(r["valor"] for r in vt["hojas"][0]["filas"]), round(esperado, 2))
 assert vt["resumen"][1]["v"] == c.execute("SELECT COUNT(*) FROM pos_consumos WHERE estado='VIGENTE'").fetchone()[0]
+# Ventas por punto de venta: lo vendido de cada artículo por tienda (neto) y el stock que le queda
+pv_inf = A("GET", f"/informes/puntos{rango_inf}")
+filas_pv = pv_inf["hojas"][0]["filas"]
+assert filas_pv and pv_inf["titulo"] == "Ventas por punto de venta"
+for r in filas_pv:
+    neto = c.execute("""SELECT SUM(-cantidad) FROM movimientos WHERE articulo_id=? AND bodega_id=? AND substr(fecha,1,10) BETWEEN ? AND ?
+                        AND (doc_tipo IN ('POS','FUDO_VENTA') OR (doc_tipo='SALIDA' AND tipo='VENTA'))""",
+                     (r["articulo_id"], r["tienda_id"], pv_inf["filtros"]["desde"], pv_inf["filtros"]["hasta"])).fetchone()[0]
+    casi(r["vendido"], neto)
+    casi(r["stock"], app.stock_a_fecha(c, r["tienda_id"], r["articulo_id"], pv_inf["filtros"]["hasta"]))
+    assert r["estado"] == ("Sin stock" if r["stock"] <= 1e-9 else "Alcanza para menos de 2 días" if r["dias"] is not None and r["dias"] < 2 else "OK")
+un_pv = filas_pv[0]
+solo_t = A("GET", f"/informes/puntos{rango_inf}&tienda={un_pv['tienda_id']}")["hojas"][0]["filas"]
+assert solo_t and all(x["tienda_id"] == un_pv["tienda_id"] for x in solo_t)
+assert A("GET", "/informes/puntos?desde=2000-01-01&hasta=2000-01-02")["hojas"][0]["filas"] == []  # sin ventas en el rango
 # Inventario a hoy = stock actual; antes de cualquier movimiento no hay stock
 inv = A("GET", f"/informes/inventario{rango_inf}")
 actual = {(r[0], r[1]): r[2] for r in c.execute("SELECT bodega_id, articulo_id, cantidad FROM stock WHERE abs(cantidad)>1e-9")}
