@@ -14,8 +14,8 @@ import app
 # Orden: primero las tablas que dependen de otras.
 A_VACIAR = [
     "pos_inventarios", "inventario_items", "inventarios", "movimientos", "historial_precios", "compra_items", "compras", "compra_facturas","devolucion_items", "devoluciones", "salida_interna_items", "salidas_internas",
-    "fudo_stock_envios", "fudo_sincronizaciones", "fudo_equivalencias", "despacho_items", "despachos", "mermas", "salidas_tienda", "pos_consumos", "pos_transferencias", "producciones", "receta_items", "recetas",
-    "stock", "articulos", "proveedores", "fudo_tiendas", "tiendas",
+    "despacho_items", "despachos", "mermas", "salidas_tienda", "pos_consumos", "pos_transferencias", "producciones", "receta_items", "recetas",
+    "stock", "articulos", "proveedores", "tiendas",
 ]
 
 

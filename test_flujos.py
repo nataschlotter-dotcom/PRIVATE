@@ -434,307 +434,15 @@ assert any(x["referencia"] == f"Compra #{cb} · Boleta 55" for x in A("GET", "/m
 A("POST", f"/compras/{cb}/anular", {})
 casi(stock()[harina], s_doc)
 
-# Fudo: contra un servidor simulado, sin duplicar gastos ante respuestas inciertas
-class FudoFalso(BaseHTTPRequestHandler):
-    gastos, modo, tokens = [], "ok", 0
-
-    def log_message(self, *_):
-        pass
-
-    def responder(self, status, datos):
-        b = json.dumps(datos).encode()
-        self.send_response(status); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-
-    def leer(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-
-    proveedores, pagos, pago_modo = [], [], "ok"
-
-    def do_POST(self):
-        d, cls = self.leer(), FudoFalso
-        if self.path == "/auth":
-            if d.get("apiSecret") != "secreto-correcto":
-                return self.responder(401, {"errors": [{"title": "Credenciales"}]})
-            cls.tokens += 1
-            return self.responder(200, {"token": "tok", "exp": 9999999999})
-        if self.path == "/api/payments":
-            if cls.pago_modo == "rechazo":
-                return self.responder(422, {"errors": [{"detail": "Pago inválido"}]})
-            cls.pagos.append(d)
-            return self.responder(201, {"data": {"id": str(500 + len(cls.pagos)), "type": "Payment"}})
-        if self.path == "/api/providers":
-            cls.proveedores.append(d["data"]["attributes"]["name"])
-            return self.responder(201, {"data": {"id": str(100 + len(cls.proveedores)), "type": "Provider"}})
-        assert self.headers["Authorization"] == "Bearer tok" and self.path == "/api/expenses"
-        if cls.modo == "rechazo":
-            return self.responder(422, {"errors": [{"detail": "Categoría inválida"}]})
-        cls.gastos.append(d)
-        if cls.modo == "caida":
-            return self.responder(500, {})
-        self.responder(201, {"data": {"id": str(len(cls.gastos)), "type": "Expense"}})
-
-    ingredientes = {}  # id -> {"name", "stock"}
-    patch_modo = "ok"
-
-    def ing_json(self, i):
-        x = FudoFalso.ingredientes[i]
-        return {"id": i, "type": "Ingredient", "attributes": {"name": x["name"], "stock": x["stock"], "stockControl": x["stock"] is not None},
-                "relationships": {"unit": {"data": {"id": "1", "type": "Unit"}}}}
-
-    def do_PATCH(self):
-        d = self.leer()
-        FudoFalso.ultimo_patch = (self.path, d)
-        if self.path.startswith("/api/ingredients/"):
-            FudoFalso.ingredientes[self.path.rsplit("/", 1)[1]]["stock"] = d["data"]["attributes"]["stock"]
-            if FudoFalso.patch_modo == "caida":  # se aplicó, pero la respuesta no llega bien
-                return self.responder(500, {})
-        self.responder(200, {"data": {}})
-
-    def do_GET(self):
-        if self.path.startswith("/api/ingredients/"):
-            return self.responder(200, {"data": self.ing_json(self.path.split("?")[0].rsplit("/", 1)[1])})
-        if self.path.startswith("/api/ingredients"):
-            return self.responder(200, {"data": [self.ing_json(i) for i in FudoFalso.ingredientes],
-                                        "included": [{"id": "1", "type": "Unit", "attributes": {"name": "Unidad", "abbreviation": "un"}}]})
-        if self.path.startswith("/api/payment-methods"):
-            return self.responder(200, {"data": [{"id": "3", "attributes": {"name": "Tarjeta"}}, {"id": "5", "attributes": {"name": "Efectivo"}}]})
-        if self.path.startswith("/api/providers"):
-            return self.responder(200, {"data": [{"id": "7", "attributes": {"name": "Proveedor"}}] +
-                                        [{"id": str(101 + i), "attributes": {"name": n}} for i, n in enumerate(FudoFalso.proveedores)]})
-        self.responder(200, {"data": [{"id": "7", "attributes": {"name": "Categoría"}}]})
-
-
-falso = ThreadingHTTPServer(("127.0.0.1", 0), FudoFalso)
-threading.Thread(target=falso.serve_forever, daemon=True).start()
-app.FUDO_API = f"http://127.0.0.1:{falso.server_address[1]}/api"
-app.FUDO_AUTH = f"http://127.0.0.1:{falso.server_address[1]}/auth"
-gf = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": "2026-03-04", "items": [{"articulo_id": vaso, "cantidad": 2}]})["id"]
-# Fudo viene desactivado: sus rutas responden 409 hasta activarlo en Configuración
-assert A("GET", "/estado")["fudo"] is False and A("GET", "/catalogos")["fudo"] is False
-A("GET", "/fudo", esperado=409); A("POST", f"/despachos/{gf}/fudo", {}, 409); A("POST", f"/despachos/{gf}/fudo-stock", {}, 409)
-assert A("PUT", "/config/fudo", {"activo": True})["activo"] is True
-assert A("GET", "/estado")["fudo"] is True
-for cli in (T, P):
-    cli("POST", f"/despachos/{gf}/fudo", {}, 403); cli("GET", "/fudo", esperado=403)
-    cli("PUT", f"/fudo/{tienda2}/credenciales", {"api_key": "k", "api_secret": "s"}, 403)
-A("POST", f"/despachos/{gf}/fudo", {}, 400)  # sin conexión
-A("POST", f"/fudo/{tienda2}/probar", {}, 400)
-A("PUT", f"/fudo/{tienda2}/credenciales", {"api_key": "clave-1234", "api_secret": "malo"})
-A("POST", f"/fudo/{tienda2}/probar", {}, 502)
-A("PUT", f"/fudo/{tienda2}/credenciales", {"api_secret": "secreto-correcto"})
-lista_f = A("GET", "/fudo")
-assert "secreto-correcto" not in json.dumps(lista_f) and "clave-1234" not in json.dumps(lista_f)
-assert next(x for x in lista_f if x["tienda_id"] == tienda2)["key_final"] == "1234"
-pr = A("POST", f"/fudo/{tienda2}/probar", {})
-assert pr["categorias"] == [{"id": "7", "nombre": "Categoría"}]
-A("POST", f"/despachos/{gf}/fudo", {}, 400)  # falta categoría
-A("PUT", f"/fudo/{tienda2}/gastos", {"categoria_id": "abc", "monto": "TOTAL"}, 400)
-A("PUT", f"/fudo/{tienda2}/gastos", {"categoria_id": "7", "categoria": "Categoría", "proveedor_id": "7", "proveedor": "Proveedor", "monto": "TOTAL"})
-FudoFalso.modo = "rechazo"
-r_f = A("POST", f"/despachos/{gf}/fudo", {})
-assert not r_f["ok"] and "Categoría inválida" in r_f["error"] and A("GET", f"/despachos/{gf}")["fudo_estado"] == ""
-FudoFalso.modo = "caida"
-assert not A("POST", f"/despachos/{gf}/fudo", {})["ok"] and len(FudoFalso.gastos) == 1
-assert A("GET", f"/despachos/{gf}")["fudo_estado"] == "REVISAR"
-A("POST", f"/despachos/{gf}/fudo", {}, 409)  # incierto: no reenvía sin confirmación
-assert len(FudoFalso.gastos) == 1
-FudoFalso.modo, FudoFalso.gastos = "ok", []
-r_f = A("POST", f"/despachos/{gf}/fudo", {"confirmar_reenvio": True})
-assert r_f["ok"] and r_f["gasto_id"] == "1"
-g_f = A("GET", f"/despachos/{gf}")
-assert g_f["fudo_estado"] == "ENVIADO" and g_f["fudo_gasto_id"] == "1" and g_f["fudo_error"] == ""
-env = FudoFalso.gastos[0]["data"]
-assert env["type"] == "Expense" and env["attributes"]["date"] == "2026-03-04" and env["attributes"]["amount"] == round(g_f["total"])
-assert env["attributes"]["receiptNumber"] == f"GD-{gf:06d}" and env["attributes"]["useInCashCount"] is False
-assert env["relationships"]["expenseCategory"]["data"]["id"] == "7" and env["relationships"]["provider"]["data"]["type"] == "Provider"
-A("POST", f"/despachos/{gf}/fudo", {"confirmar_reenvio": True}, 409)  # ya enviado
-assert len(FudoFalso.gastos) == 1
-A("POST", f"/despachos/{gf}/fudo/anular", {}, 409)  # la guía sigue vigente
-A("POST", f"/despachos/{gf}/anular", {})
-A("POST", f"/despachos/{gf}/fudo", {}, 409)  # guía anulada
-assert A("POST", f"/despachos/{gf}/fudo/anular", {})["ok"]
-assert FudoFalso.ultimo_patch[0] == "/api/expenses/1" and FudoFalso.ultimo_patch[1]["data"]["attributes"]["canceled"] is True
-assert A("GET", f"/despachos/{gf}")["fudo_estado"] == "ANULADO"
-A("POST", f"/despachos/{gf}/fudo/anular", {}, 409)
-# El respaldo descargado no incluye las credenciales
+# Fudo se eliminó: sus rutas ya no existen, no quedan tablas ni ajustes, y el respaldo sale entero
+A("GET", "/fudo", esperado=404)
+assert "fudo" not in A("GET", "/estado") and "fudo" not in A("GET", "/catalogos")
+c_f = app.conectar()
+assert not c_f.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'fudo%'").fetchall()
+assert not [col[1] for col in c_f.execute('PRAGMA table_info(despachos)') if col[1].startswith('fudo')]
+c_f.close()
 conn = http.client.HTTPConnection("127.0.0.1", PUERTO); conn.request("GET", "/api/config/respaldo", headers={"Cookie": A.cookie}); resp = conn.getresponse().read()
-assert b"secreto-correcto" not in resp and b"clave-1234" not in resp and resp[:15] == b"SQLite format 3"
-
-# Fudo: insumos equivalentes por tienda, stock de despachos y consumo por ventas
-FudoFalso.ingredientes = {"11": {"name": "Vaso cartón", "stock": 50.0}, "12": {"name": "Sin control", "stock": None}}
-ings = A("GET", f"/fudo/{tienda2}/ingredientes")
-assert [(x["id"], x["unidad"], x["stock"]) for x in ings] == [("12", "un", None), ("11", "un", 50.0)]
-A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "11", "articulo_id": harina, "factor": 1}, 400)  # no se maneja en tiendas
-A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "11", "articulo_id": vaso, "factor": 0}, 400)
-A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "12", "articulo_id": vaso, "factor": 1}, 502)  # sin control de stock en Fudo
-eq = A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "11", "fudo_nombre": "Vaso cartón", "fudo_unidad": "un", "articulo_id": vaso, "factor": 1})
-assert eq["base"] == 50
-A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "11", "articulo_id": torta, "factor": 1}, 409)
-A("POST", f"/fudo/{tienda}/equivalencias", {"fudo_id": "11", "articulo_id": vaso, "factor": 1}, 400)  # tienda sin conexión
-s_vaso = stock(tienda2).get(vaso, 0)
-g2 = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": __import__("datetime").date.today().isoformat(), "items": [{"articulo_id": vaso, "cantidad": 10}]})["id"]
-fila_g2 = next(x for x in A("GET", "/despachos?desde=2026-01-01&hasta=2026-12-31") if x["id"] == g2)
-assert fila_g2["fudo_stock_lineas"] == 1 and fila_g2["fudo_stock_estado"] == ""
-assert A("GET", f"/fudo/{tienda2}/comparar")["guias_sin_enviar"] == 1
-assert A("POST", f"/despachos/{g2}/fudo-stock", {})["ok"]
-assert FudoFalso.ingredientes["11"]["stock"] == 60
-A("POST", f"/despachos/{g2}/fudo-stock", {}, 409)  # no se suma dos veces
-FudoFalso.ingredientes["11"]["stock"] = 54.0  # Fudo vendió 6 con sus recetas
-cmp_f = A("GET", f"/fudo/{tienda2}/comparar")
-fila = cmp_f["filas"][0]
-assert cmp_f["guias_sin_enviar"] == 0
-casi(fila["consumo_pendiente"], 6); casi(fila["stock_sistema"], s_vaso + 10)
-sinc = A("POST", f"/fudo/{tienda2}/sincronizar", {"fecha": "2026-11-06"})
-casi(sinc["detalle"][0]["descontado"], 6)
-casi(stock(tienda2)[vaso], s_vaso + 4)
-assert any(m["tipo"] == "VENTA_FUDO" for m in A("GET", f"/movimientos?desde=2026-11-06&hasta=2026-11-06&bodega={tienda2}"))
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["consumo_pendiente"], 0)
-casi(A("POST", f"/fudo/{tienda2}/sincronizar", {})["detalle"][0]["descontado"], 0)  # sin ventas nuevas
-FudoFalso.ingredientes["11"]["stock"] = 44.0 - s_vaso  # Fudo consumió más de lo que tiene el sistema
-s2 = A("POST", f"/fudo/{tienda2}/sincronizar", {"fecha": "2026-11-06"})
-casi(s2["detalle"][0]["descontado"], s_vaso + 4); casi(s2["detalle"][0]["faltante"], 6)
-casi(stock(tienda2)[vaso], 0)
-assert [x["id"] for x in A("GET", f"/fudo/{tienda2}/sincronizaciones")][:2] == [s2["id"], sinc["id"] + 1]
-A("POST", f"/fudo/sincronizaciones/{s2['id']}/anular", {})
-casi(stock(tienda2)[vaso], s_vaso + 4)
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["consumo_pendiente"], 0)  # lo anulado no se vuelve a contar
-assert A("POST", f"/fudo/{tienda2}/igualar", {})["ok"]
-casi(FudoFalso.ingredientes["11"]["stock"], s_vaso + 4)
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["diferencia"], 0)
-# Respuesta incierta al sumar stock: queda por revisar, bloquea la sincronización y no se repite sin confirmación
-g3 = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": "2026-11-06", "items": [{"articulo_id": vaso, "cantidad": 5}]})["id"]
-FudoFalso.patch_modo = "caida"
-r3 = A("POST", f"/despachos/{g3}/fudo-stock", {})
-assert not r3["ok"] and r3["estado"] == "REVISAR"
-FudoFalso.patch_modo = "ok"
-A("POST", f"/fudo/{tienda2}/sincronizar", {}, 409)
-A("POST", f"/despachos/{g3}/fudo-stock", {}, 409)
-FudoFalso.ingredientes["11"]["stock"] -= 5  # revisado en Fudo: se deshace a mano y se confirma el reenvío
-assert A("POST", f"/despachos/{g3}/fudo-stock", {"confirmar_reenvio": True})["estado"] == "ENVIADO"
-casi(FudoFalso.ingredientes["11"]["stock"], s_vaso + 9)
-A("POST", f"/despachos/{g3}/fudo-stock/revertir", {}, 409)  # la guía sigue vigente
-A("POST", f"/despachos/{g3}/anular", {})
-assert A("POST", f"/despachos/{g3}/fudo-stock/revertir", {})["estado"] == "REVERTIDO"
-casi(FudoFalso.ingredientes["11"]["stock"], s_vaso + 4)
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["consumo_pendiente"], 0)
-A("POST", f"/despachos/{g3}/fudo-stock/revertir", {}, 409)
-# Ajustar el sistema al stock de Fudo: toma de inventario cerrada, y Fudo queda como nuevo punto de partida
-FudoFalso.ingredientes["11"]["stock"] = 37.0
-aj = A("POST", f"/fudo/{tienda2}/ajustar-sistema", {"fecha": "2026-11-06"})
-casi(stock(tienda2)[vaso], 37); casi(aj["ajustes"][0]["diferencia"], 37 - (s_vaso + 4))
-inv_aj = A("GET", f"/inventarios/{aj['inventario_id']}")
-assert inv_aj["estado"] == "CERRADO" and "Fudo" in inv_aj["obs"]
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["consumo_pendiente"], 0)
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["diferencia"], 0)
-abierto = A("POST", "/inventarios", {"bodega_id": tienda2})["id"]
-A("POST", f"/fudo/{tienda2}/ajustar-sistema", {}, 409)
-A("DELETE", f"/inventarios/{abierto}")
-# Gasto en Fudo: proveedor Nata & Schlott (se crea una sola vez), insumos equivalentes en la descripción y stock sumado
-FudoFalso.gastos, FudoFalso.proveedores = [], []
-g4 = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": "2026-11-06", "items": [{"articulo_id": vaso, "cantidad": 3}]})["id"]
-r4 = A("POST", f"/despachos/{g4}/fudo", {})
-assert r4["ok"] and r4["stock"] == "ENVIADO", r4
-assert FudoFalso.proveedores == ["Nata & Schlott"]
-gasto4 = FudoFalso.gastos[-1]["data"]
-assert gasto4["relationships"]["provider"]["data"]["id"] == "101"
-import re as _re
-assert _re.fullmatch(r"\d{2}-\d{2}-\d{4} \d{2}:\d{2} · Guía N° " + f"{g4:06d}", gasto4["attributes"]["description"]), gasto4["attributes"]["description"]
-assert gasto4["relationships"]["paymentMethod"]["data"] == {"id": "5", "type": "PaymentMethod"}
-assert gasto4["attributes"]["paymentDate"] == gasto4["attributes"]["date"] == "2026-11-06"
-assert gasto4["attributes"]["amount"] == round(A("GET", f"/despachos/{g4}")["total"])
-assert r4["pago"] == "PAGADO"
-pago4 = FudoFalso.pagos[-1]["data"]
-assert pago4["attributes"] == {"amount": gasto4["attributes"]["amount"], "paidAt": "2026-11-06"}
-assert pago4["relationships"]["expense"]["data"]["id"] == str(len(FudoFalso.gastos)) and pago4["relationships"]["paymentMethod"]["data"]["id"] == "5"
-A("POST", f"/despachos/{g4}/fudo/pago", {}, 409)  # ya pagado
-det4 = A("GET", f"/despachos/{g4}")
-assert det4["fudo_lista"] is True and det4["fudo_stock_estado"] == "ENVIADO" and det4["fudo_stock_lineas"] == 1
-casi(FudoFalso.ingredientes["11"]["stock"], 40)
-assert next(x for x in A("GET", "/fudo") if x["tienda_id"] == tienda2)["proveedor"] == "Nata & Schlott"
-A("POST", f"/despachos/{g4}/anular", {})
-r4b = A("POST", f"/despachos/{g4}/fudo/anular", {})
-assert r4b["ok"] and r4b["stock"] == "REVERTIDO"
-casi(FudoFalso.ingredientes["11"]["stock"], 37)
-g6 = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": "2026-11-06", "items": [{"articulo_id": vaso, "cantidad": 1}]})["id"]
-FudoFalso.pago_modo = "rechazo"  # el gasto se crea igual; el pago queda pendiente y se reintenta
-r6 = A("POST", f"/despachos/{g6}/fudo", {})
-assert r6["ok"] and FudoFalso.proveedores == ["Nata & Schlott"] and r6["pago"] == "" and "Pago inválido" in r6["pago_error"]  # reutiliza el proveedor
-assert A("GET", f"/despachos/{g6}")["fudo_pago"] == ""
-FudoFalso.pago_modo = "ok"
-assert A("POST", f"/despachos/{g6}/fudo/pago", {})["pago"] == "PAGADO"
-assert A("GET", f"/despachos/{g6}")["fudo_pago"].isdigit()
-casi(FudoFalso.ingredientes["11"]["stock"], 38)
-# Modo manual: el sistema crea el gasto pero no toca el stock de Fudo; cuenta lo esperado para el consumo por ventas
-A("PUT", f"/fudo/{tienda2}/gastos", {"categoria_id": "7", "categoria": "Categoría", "monto": "TOTAL", "stock_modo": "OTRO"}, 400)
-A("PUT", f"/fudo/{tienda2}/gastos", {"categoria_id": "7", "categoria": "Categoría", "monto": "TOTAL", "stock_modo": "MANUAL"})
-assert next(x for x in A("GET", "/fudo") if x["tienda_id"] == tienda2)["stock_modo"] == "MANUAL"
-antes_m = FudoFalso.ingredientes["11"]["stock"]
-g7 = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": "2026-11-06", "items": [{"articulo_id": vaso, "cantidad": 4}]})["id"]
-r7 = A("POST", f"/despachos/{g7}/fudo", {})
-assert r7["ok"] and r7["manual"] is True and r7["stock"] == "ENVIADO"
-casi(FudoFalso.ingredientes["11"]["stock"], antes_m)  # Fudo no se tocó
-fila7 = next(x for x in A("GET", "/despachos?desde=2026-01-01&hasta=2026-12-31") if x["id"] == g7)
-assert fila7["fudo_stock_manual"] == 1 and fila7["fudo_stock_estado"] == "ENVIADO"
-FudoFalso.ingredientes["11"]["stock"] = antes_m + 4 - 1  # la tienda cargó el detalle (+4) y vendió 1
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["consumo_pendiente"], 1)
-A("POST", f"/despachos/{g7}/anular", {})
-r7b = A("POST", f"/despachos/{g7}/fudo/anular", {})
-assert r7b["ok"] and r7b["stock"] == "REVERTIDO"
-casi(FudoFalso.ingredientes["11"]["stock"], antes_m + 3)  # Fudo descuenta por su cuenta al anular el gasto
-FudoFalso.ingredientes["11"]["stock"] = antes_m - 1
-casi(A("GET", f"/fudo/{tienda2}/comparar")["filas"][0]["consumo_pendiente"], 1)
-A("PUT", f"/fudo/{tienda2}/gastos", {"categoria_id": "7", "categoria": "Categoría", "monto": "TOTAL", "stock_modo": "SISTEMA"})
-A("DELETE", f"/articulos/{vaso}", esperado=409)  # tiene equivalencia
-eq_id = A("GET", f"/fudo/{tienda2}/equivalencias")[0]["id"]
-A("PUT", f"/fudo/equivalencias/{eq_id}", {"articulo_id": vaso, "factor": 2})
-assert A("GET", f"/fudo/{tienda2}/equivalencias")[0]["factor"] == 2
-A("DELETE", f"/fudo/equivalencias/{eq_id}")
-assert A("GET", f"/fudo/{tienda2}/equivalencias") == []
-# Importar desde Fudo: sugerencias por nombre, asociar existentes o crear artículos nuevos, todo o nada
-FudoFalso.ingredientes.update({"13": {"name": "IN TOR", "stock": 7.0}, "14": {"name": "Leche entera", "stock": 12.0}})
-imp = {x["id"]: x for x in A("GET", f"/fudo/{tienda2}/importar")}
-assert imp["13"]["sugerido_id"] == torta and imp["13"]["unidad_id"] == un and imp["14"]["sugerido_id"] is None
-assert imp["12"]["stock"] is None and imp["11"]["equivalencia"] is None
-n_art = len(A("GET", "/articulos"))
-nuevo_ok = {"grupo": "PUNTO_VENTA", "categoria_id": cat_pv, "unidad_id": un, "nombre": "Leche entera"}
-A("POST", f"/fudo/{tienda2}/importar", {"items": [{"fudo_id": "14", "factor": 1, "nuevo": nuevo_ok},
-                                                    {"fudo_id": "13", "articulo_id": harina, "factor": 1}]}, 400)  # harina no es de tienda
-assert len(A("GET", "/articulos")) == n_art and A("GET", f"/fudo/{tienda2}/equivalencias") == []  # todo o nada
-A("POST", f"/fudo/{tienda2}/importar", {"items": [{"fudo_id": "14", "factor": 1, "nuevo": {**nuevo_ok, "categoria_id": cid}}]}, 400)  # categoría de otro grupo
-A("POST", f"/fudo/{tienda2}/importar", {"items": [{"fudo_id": "12", "articulo_id": vaso, "factor": 1}]}, 400)  # sin control de stock
-ri_ = A("POST", f"/fudo/{tienda2}/importar", {"items": [{"fudo_id": "14", "factor": 1, "nuevo": nuevo_ok}, {"fudo_id": "13", "articulo_id": torta, "factor": 1}]})
-assert ri_["equivalencias"] == 2 and ri_["creados"][0]["codigo"].startswith("IPV")
-eqs_i = {e["fudo_id"]: e for e in A("GET", f"/fudo/{tienda2}/equivalencias")}
-assert eqs_i["14"]["nombre"] == "Leche entera" and eqs_i["14"]["base"] == 12 and eqs_i["13"]["articulo_id"] == torta
-A("POST", f"/fudo/{tienda2}/importar", {"items": [{"fudo_id": "13", "articulo_id": torta, "factor": 1}]}, 409)  # ya importado
-for e in eqs_i.values():
-    A("DELETE", f"/fudo/equivalencias/{e['id']}")
-A("DELETE", f"/articulos/{ri_['creados'][0]['id']}")
-for cli in (T,):
-    cli("GET", f"/fudo/{tienda2}/comparar", esperado=403)
-# Cuenta Fudo compartida: no se puede conectar otra tienda con la misma API Key, y si ya ocurrió se bloquea operar stock
-A("PUT", f"/fudo/{tienda}/credenciales", {"api_key": "clave-1234", "api_secret": "secreto-correcto"}, 409)
-c = app.conectar()
-c.execute("INSERT INTO fudo_tiendas(tienda_id,api_key,api_secret,categoria_id) VALUES(?,?,?,?)", (tienda, "clave-1234", "secreto-correcto", "7"))
-c.close()
-assert next(x for x in A("GET", "/fudo") if x["tienda_id"] == tienda2)["comparte_con"] == "T1"
-assert A("GET", f"/fudo/{tienda2}/comparar")["comparte_con"] == ["T1"]
-FudoFalso.ingredientes["11"]["stock"] = 5.0
-A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "11", "articulo_id": vaso, "factor": 1}, 409)
-A("POST", f"/fudo/{tienda2}/sincronizar", {}, 409)
-A("POST", f"/fudo/{tienda2}/igualar", {}, 409)
-g8 = A("POST", "/despachos", {"tienda_id": tienda2, "fecha": "2026-11-07", "items": [{"articulo_id": vaso, "cantidad": 1}]})["id"]
-assert "misma cuenta Fudo" in A("POST", f"/despachos/{g8}/fudo", {}, 409)["error"]
-c = app.conectar(); c.execute("DELETE FROM fudo_tiendas WHERE tienda_id=?", (tienda,)); c.close()
-# Cambiar a otra cuenta: las equivalencias y la categoría de la cuenta anterior se reinician, con confirmación
-A("POST", f"/fudo/{tienda2}/equivalencias", {"fudo_id": "11", "articulo_id": vaso, "factor": 1})
-A("PUT", f"/fudo/{tienda2}/credenciales", {"api_key": "otra-cuenta-99"}, 409)
-A("PUT", f"/fudo/{tienda2}/credenciales", {"api_secret": "secreto-correcto"})  # misma cuenta: no se reinicia nada
-assert len(A("GET", f"/fudo/{tienda2}/equivalencias")) == 1
-A("PUT", f"/fudo/{tienda2}/credenciales", {"api_key": "otra-cuenta-99", "reiniciar_equivalencias": True})
-assert A("GET", f"/fudo/{tienda2}/equivalencias") == []
-assert next(x for x in A("GET", "/fudo") if x["tienda_id"] == tienda2)["categoria_id"] == ""
-A("POST", f"/despachos/{g8}/anular", {})
+assert resp[:15] == b"SQLite format 3"
 
 # Devoluciones a proveedores: solo insumos, desde bodega central, con historial y anulación
 for cli in (T, P):
@@ -1159,7 +867,6 @@ assert not L("GET", "/estado")["usuario"]["permisos"].get("acc_anular_despachos"
 g_acc = L("POST", "/despachos", {"tienda_id": tienda, "fecha": "2026-11-06", "items": [{"articulo_id": vaso, "cantidad": 1}]})["id"]
 r_acc = L("POST", f"/despachos/{g_acc}/anular", {}, 403)
 assert "Anular guías de despacho" in r_acc["error"]
-L("POST", f"/despachos/{g_acc}/fudo", {}, 403)  # sin permiso de envío a Fudo
 conn = http.client.HTTPConnection("127.0.0.1", PUERTO); conn.request("GET", "/api/config/respaldo", headers={"Cookie": L.cookie})
 assert conn.getresponse().status == 200  # tiene permiso de respaldo
 A("PUT", f"/perfiles/{perf_log}", {"nombre": "Logística sin anular", "permisos": {"despachos": 2, "config": 2, "acc_anular_despachos": 1}})
@@ -1209,9 +916,9 @@ for tipo in ("ventas", "inventario", "produccion", "compras"):
 A("GET", "/informes/ventas?desde=2026-02-01&hasta=2026-01-01", esperado=400)
 A("GET", "/informes/otro", esperado=404)
 c = app.conectar()
-# Ventas: el consumo por ventas del POS y de Fudo coincide con los movimientos
+# Ventas: el consumo por ventas del POS coincide con los movimientos
 vt = A("GET", f"/informes/ventas{rango_inf}")
-esperado = c.execute("SELECT COALESCE(SUM(-cantidad*costo_unit),0) FROM movimientos WHERE doc_tipo IN ('POS','FUDO_VENTA') OR (doc_tipo='SALIDA' AND tipo='VENTA')").fetchone()[0]
+esperado = c.execute("SELECT COALESCE(SUM(-cantidad*costo_unit),0) FROM movimientos WHERE doc_tipo='POS' OR (doc_tipo='SALIDA' AND tipo='VENTA')").fetchone()[0]
 casi(sum(r["valor"] for r in vt["hojas"][0]["filas"]), round(esperado, 2))
 assert vt["resumen"][1]["v"] == c.execute("SELECT COUNT(*) FROM pos_consumos WHERE estado='VIGENTE'").fetchone()[0]
 # Ventas por punto de venta: lo vendido de cada artículo por tienda (neto) y el stock que le queda
@@ -1220,7 +927,7 @@ filas_pv = pv_inf["hojas"][0]["filas"]
 assert filas_pv and pv_inf["titulo"] == "Ventas por punto de venta"
 for r in filas_pv:
     neto = c.execute("""SELECT SUM(-cantidad) FROM movimientos WHERE articulo_id=? AND bodega_id=? AND substr(fecha,1,10) BETWEEN ? AND ?
-                        AND (doc_tipo IN ('POS','FUDO_VENTA') OR (doc_tipo='SALIDA' AND tipo='VENTA'))""",
+                        AND (doc_tipo='POS' OR (doc_tipo='SALIDA' AND tipo='VENTA'))""",
                      (r["articulo_id"], r["tienda_id"], pv_inf["filtros"]["desde"], pv_inf["filtros"]["hasta"])).fetchone()[0]
     casi(r["vendido"], neto)
     casi(r["stock"], app.stock_a_fecha(c, r["tienda_id"], r["articulo_id"], pv_inf["filtros"]["hasta"]))
