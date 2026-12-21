@@ -129,7 +129,15 @@ th { text-align: left; font-weight: 600; font-size: 12.5px; color: var(--tinta-2
 th.ordenable { cursor: pointer; }
 th.ordenable:hover { color: var(--tinta); }
 td { padding: 6px 8px; border-bottom: 1px solid #eeeff0; vertical-align: middle; }
-tbody tr:hover td { background: #fafaf9; }
+/* Fila bajo el mouse: oscura y con letras claras, para seguir el registro que se analiza. No en los editores de líneas
+   (.lineas), los títulos de grupo ni al imprimir. Etiquetas, botones y campos conservan su propio fondo claro. */
+@media screen {
+  table:not(.lineas) tbody tr:not(.grupo):hover > td:not(.vacio) { background: var(--marca); color: #fff; border-bottom-color: var(--marca); }
+  table:not(.lineas) tbody tr:not(.grupo):hover > td:not(.vacio) :is(.tenue, small) { color: #d5dbe0; }
+  table:not(.lineas) tbody tr:not(.grupo):hover > td:not(.vacio):is(.tenue, .cero) { color: #d5dbe0; }
+  table:not(.lineas) tbody tr:not(.grupo):hover > td:not(.vacio) .pos, table:not(.lineas) tbody tr:not(.grupo):hover > td.pos { color: #9be3b5; }
+  table:not(.lineas) tbody tr:not(.grupo):hover > td:not(.vacio) .neg, table:not(.lineas) tbody tr:not(.grupo):hover > td.neg { color: #ffb3aa; }
+}
 .n { text-align: right; white-space: nowrap; }
 tfoot td { font-weight: 600; border-top: 2px solid var(--borde); border-bottom: 0; }
 .vacio { text-align: center; color: var(--tinta-2); padding: 24px 8px; }
@@ -140,7 +148,7 @@ tbody tr.grupo:hover td { background: var(--celeste-claro); }
 .stock-tiendas tbody tr:not(.grupo) td:nth-child(2) { min-width: 220px; }
 .stock-tiendas td.total, .stock-tiendas th.total { background: var(--suave); }
 .conteo { color: var(--tinta-2); font-size: 12px; margin-top: 6px; }
-.etq { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; background: #eceded; white-space: nowrap; }
+.etq { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; background: #eceded; color: var(--tinta); white-space: nowrap; }
 .etq.bien { background: #e0f0e6; color: #1d5c37; }
 .etq.alerta { background: #fbecd3; color: #7a4800; }
 .etq.mal { background: #f8e0dd; color: #8e2a21; }
