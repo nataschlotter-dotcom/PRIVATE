@@ -590,10 +590,21 @@ assert _lc and _lc[0]["neto"] == 4500 and _lc[0]["items"][0]["cantidad"] == 3 an
 assert next(x for x in A("GET", "/compras?desde=2026-11-01&hasta=2026-11-30") if x["id"] == _rc["id"])["bodega_id"] == tienda
 _mvc = [m for m in P("GET", f"/pos/movimientos?tienda_id={tienda}&desde=2026-11-05&hasta=2026-11-05", token=clave) if m["articulo_id"] == _bomb]
 assert _mvc and _mvc[0]["tipo"] == "COMPRA" and _mvc[0]["fecha"] == "2026-11-05 11:20:00"
+# Documento de la compra al tocar su movimiento: datos de la compra, solo para la tienda que compró; editada, muestra lo vigente
+_dc = P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=COMPRA&doc_id={_rc['id']}", token=clave)
+assert _dc["titulo"] == f"Compra N° {_rc['id']}" and _dc["estado"] == "VIGENTE" and _dc["lineas_otras_bodegas"] is False
+assert ["Documento", "Factura F-77"] in _dc["campos"] and ["Neto", "$4.500"] in _dc["campos"] and ["Tienda", "T1"] in _dc["campos"]
+assert [(x["cantidad"], x["monto"]) for x in _dc["lineas"]] == [(3, 4500)]
+P("GET", f"/pos/documento?tienda_id={tienda2}&doc_tipo=COMPRA&doc_id={_rc['id']}", token=clave, esperado=404)
+A("PUT", f"/compras/{_rc['id']}", {**{k: _compra[k] for k in ("proveedor_id", "tipo_documento", "documento", "fecha")}, "motivo": "eran 5",
+                                   "items": [{"articulo_id": _bomb, "cantidad": 5, "precio": 1500}]})
+_dc = P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=COMPRA&doc_id={_rc['id']}", token=clave)
+assert [(x["cantidad"], x["monto"]) for x in _dc["lineas"]] == [(5, 7500)] and ["Neto", "$7.500"] in _dc["campos"]
 P("POST", "/pos/compras/anular", {"tienda_id": tienda2, "compra_id": _rc["id"]}, token=clave, esperado=404)  # otra tienda
 P("POST", "/pos/compras/anular", {"tienda_id": tienda, "compra_id": _rc["id"], "motivo": "duplicada", "responsable": "Ana"}, token=clave)
 casi(stock(tienda).get(_bomb, 0), _st0)
 assert P("POST", "/pos/compras/anular", {"tienda_id": tienda, "compra_id": _rc["id"]}, token=clave)["repetido"] is True
+assert P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=COMPRA&doc_id={_rc['id']}", token=clave)["estado"] == "ANULADO"
 
 # ---- Solicitudes de pedido de las tiendas a producción (con el stock de la bodega central)
 _sp = P("GET", f"/pos/solicitudes?tienda_id={tienda}", token=clave)
@@ -839,7 +850,8 @@ entrada = c.execute("SELECT id FROM pos_transferencias WHERE referencia='POSTRF-
 c.close()
 P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=POS_TRF&doc_id={entrada}", token=clave, esperado=404)  # solo movió T2
 assert P("GET", f"/pos/documento?tienda_id={tienda2}&doc_tipo=POS_TRF&doc_id={entrada}", token=clave)["campos"][2] == ["Desde", "T1"]
-P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=COMPRA&doc_id=1", token=clave, esperado=400)
+P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=COMPRA&doc_id=1", token=clave, esperado=404)  # compra de la central: la tienda no la ve
+P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=PRODUCCION&doc_id=1", token=clave, esperado=400)
 P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=POS&doc_id=999999", token=clave, esperado=404)
 P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=POS&doc_id=x", token=clave, esperado=400)
 P("GET", f"/pos/documento?tienda_id={tienda}&doc_tipo=POS&doc_id={r1['id']}", token="mala", esperado=401)
@@ -893,17 +905,21 @@ c.close()
 for rep in ("rendimiento", "precios", "margenes", "compras", "despachos", "mermas", "cobertura", "panel"):
     A("GET", f"/reportes/{rep}?desde=2026-01-01")
 assert A("GET", "/reportes/margenes")["filas"][0]["nombre"] == "TOR"
-# Stock por tienda: una columna por bodega, coincide con la tabla stock, filtra por tipo y ordena por categoría
+# Stock por tienda: una columna por bodega, solo productos e insumos de punto de venta, coincide con la tabla stock, filtra por clase y ordena por categoría
 st = A("GET", "/reportes/stock-tiendas")
 assert st["bodegas"][0]["id"] == 0 and len(st["bodegas"]) > 1
 c = app.conectar()
 for b in st["bodegas"]:
-    esperado = c.execute("SELECT COALESCE(SUM(s.cantidad),0) FROM stock s JOIN articulos a ON a.id=s.articulo_id WHERE a.activo=1 AND s.bodega_id=?", (b["id"],)).fetchone()[0]
+    esperado = c.execute("SELECT COALESCE(SUM(s.cantidad),0) FROM stock s JOIN articulos a ON a.id=s.articulo_id JOIN categorias ca ON ca.id=a.categoria_id "
+                         "WHERE a.activo=1 AND (a.tipo='PRODUCTO' OR ca.punto_venta=1) AND s.bodega_id=?", (b["id"],)).fetchone()[0]
     assert abs(sum(f["stock"].get(str(b["id"]), 0) for f in st["filas"]) - esperado) < 1e-6, b
 c.close()
 cats = [f["categoria"].lower() for f in st["filas"]]
 assert cats == sorted(cats)
-assert all(f["tipo"] == "INSUMO" for f in A("GET", "/reportes/stock-tiendas?tipo=insumo")["filas"])
+assert st["filas"] and all(f["tipo"] == "PRODUCTO" or f["punto_venta"] for f in st["filas"])
+solo_p, solo_pv = (A("GET", f"/reportes/stock-tiendas?tipo={k}")["filas"] for k in ("producto", "punto_venta"))
+assert solo_p and all(f["tipo"] == "PRODUCTO" for f in solo_p) and solo_pv and all(f["punto_venta"] for f in solo_pv)
+assert len(solo_p) + len(solo_pv) == len(st["filas"])
 
 # Informes: pantalla (JSON) y Excel (.xlsx)
 import io, zipfile, xml.dom.minidom

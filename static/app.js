@@ -130,8 +130,17 @@ function bajarCsv(nombre, filas) {
   a.href = URL.createObjectURL(new Blob(['﻿' + filas.map(f => f.map(celda).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   a.download = nombre + '.csv'; a.click(); URL.revokeObjectURL(a.href);
 }
+// Título de columna en dos líneas parejas (Reportes e Informes): corta en el espacio más cercano al centro. Devuelve HTML.
+function titulo2(t) {
+  const s = String(t ?? '').trim();
+  if (s.length < 9 || !s.includes(' ')) return esc(s);
+  const largo = i => Math.max(i, s.length - i - 1);
+  const corte = [...s].map((c, i) => c === ' ' ? i : -1).filter(i => i > 0).reduce((a, b) => largo(b) < largo(a) ? b : a);
+  return `${esc(s.slice(0, corte))}<br>${esc(s.slice(corte + 1))}`;
+}
 function tabla(caja, cfg) {
   let q = '', orden = null, dir = 1;
+  const titulo = /^#\/(reportes|informes)$/.test(location.hash) ? titulo2 : esc;
   const valor = (c, r) => c.v ? c.v(r) : '';
   function dibujar() {
     let filas = cfg.filas;
@@ -150,7 +159,7 @@ function tabla(caja, cfg) {
       `<td class="${c.n ? 'n' : ''}">${c.h ? c.h(r) : esc(valor(c, r))}</td>`).join('')}</tr>`).join('')
       : `<tr><td colspan="${cfg.cols.length}" class="vacio">${esc(cfg.vacio || 'Sin registros.')}</td></tr>`;
     $('.tabla-marco', caja).innerHTML = `<table><thead><tr>${cfg.cols.map((c, i) =>
-      `<th class="${c.n ? 'n ' : ''}${c.v ? 'ordenable' : ''}" data-c="${i}">${esc(c.t)}${orden === i ? (dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>${cuerpo}</tbody></table>`;
+      `<th class="${c.n ? 'n ' : ''}${c.v ? 'ordenable' : ''}" data-c="${i}">${titulo(c.t)}${orden === i ? (dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>${cuerpo}</tbody></table>`;
     if ($('.conteo', caja)) $('.conteo', caja).textContent = `${filas.length} ${filas.length === 1 ? 'registro' : 'registros'}`;
   }
   caja.innerHTML = `<div class="tabla-barra">${cfg.buscar === false ? '<span></span>' : '<input type="search" class="buscar" placeholder="Buscar…" aria-label="Buscar en la tabla">'}
@@ -1627,10 +1636,10 @@ const REP = {
     const fmt = x => enValor ? fPeso(x) : fCant(x);
     const tiendas = d.bodegas.filter(b => b.id !== 0);
     const valTiendas = d.filas.reduce((s, r) => s + tiendas.reduce((t, b) => t + valorFila(r, b), 0), 0);
-    kpis([['Artículos', fNum(d.filas.length), 'activos del tipo elegido'], ['Con stock en tiendas', fNum(d.filas.filter(r => tiendas.some(b => cant(r, b))).length)],
-      ['Valor en tiendas', fPeso(valTiendas), 'a costo'], ['Valor en bodega central', fPeso(d.filas.reduce((s, r) => s + valorFila(r, { id: 0 }), 0)), 'a costo']]);
-    const c = tarjeta(`<h2>Stock por tienda</h2><p class="nota">Stock actual del sistema por bodega. Las filas se agrupan por categoría.${enValor ? ' Valor = cantidad × costo unitario (insumos al último precio de compra; productos según su receta a esos precios).' : ''}</p>
-      <div class="filtros"><label>Tipo<select id="st-tipo">${[['', 'Todos'], ['PRODUCTO', 'Productos'], ['SUBPRODUCTO', 'Subproductos'], ['INSUMO', 'Insumos']].map(([k, t]) => `<option value="${k}" ${k === stockRep.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    kpis([['Artículos', fNum(d.filas.length), 'productos e insumos de punto de venta'], ['Con stock en tiendas', fNum(d.filas.filter(r => tiendas.some(b => cant(r, b))).length)],
+      ['Valor en tiendas', fPeso(valTiendas), 'a costo, solo estos artículos'], ['Valor en bodega central', fPeso(d.filas.reduce((s, r) => s + valorFila(r, { id: 0 }), 0)), 'a costo, solo estos artículos']]);
+    const c = tarjeta(`<h2>Stock por tienda</h2><p class="nota">Stock actual del sistema por bodega, solo de productos e insumos de punto de venta. Las filas se agrupan por categoría.${enValor ? ' Valor = cantidad × costo unitario (insumos al último precio de compra; productos según su receta a esos precios).' : ''}</p>
+      <div class="filtros"><label>Tipo<select id="st-tipo">${[['', 'Productos e insumos de punto de venta'], ['PRODUCTO', 'Solo productos'], ['PUNTO_VENTA', 'Solo insumos de punto de venta']].map(([k, t]) => `<option value="${k}" ${k === stockRep.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Mostrar<select id="st-ver"><option value="cantidad">Cantidades</option><option value="valor" ${enValor ? 'selected' : ''}>Valor a costo</option></select></label>
       <label class="check"><input type="checkbox" id="st-central" ${stockRep.central ? 'checked' : ''}> Incluir bodega central</label>
       <label class="check"><input type="checkbox" id="st-con" ${stockRep.conStock ? 'checked' : ''}> Solo con stock</label></div>
@@ -1652,7 +1661,7 @@ const REP = {
         return cab + g.filas.map(r => `<tr><td>${esc(r.codigo)}</td><td>${esc(r.nombre)} <span class="tenue">${esc(claseArticulo(r))}</span></td><td>${esc(r.unidad)}</td>${bod.map(b => celda(celdaV(r, b))).join('')}${celda(total(r), 'total')}</tr>`).join('');
       }).join('') || `<tr><td colspan="${ncol}" class="vacio">Sin artículos para mostrar.</td></tr>`;
       const pie = enValor && f.length ? `<tfoot><tr><td colspan="3">Total</td>${bod.map(b => `<td class="n">${fPeso(f.reduce((s, r) => s + valorFila(r, b), 0))}</td>`).join('')}<td class="n total">${fPeso(f.reduce((s, r) => s + total(r), 0))}</td></tr></tfoot>` : '';
-      $('.tabla-marco', c).innerHTML = `<table><thead><tr><th>Código</th><th>Artículo</th><th>Unidad</th>${bod.map(b => `<th class="n">${esc(b.nombre)}</th>`).join('')}<th class="n total">Total</th></tr></thead><tbody>${cuerpo}</tbody>${pie}</table>`;
+      $('.tabla-marco', c).innerHTML = `<table><thead><tr><th>Código</th><th>Artículo</th><th>Unidad</th>${bod.map(b => `<th class="n">${titulo2(b.nombre)}</th>`).join('')}<th class="n total">Total</th></tr></thead><tbody>${cuerpo}</tbody>${pie}</table>`;
       $('.conteo', c).textContent = `${f.length} ${f.length === 1 ? 'artículo' : 'artículos'} en ${grupos.length} ${grupos.length === 1 ? 'categoría' : 'categorías'}`;
     };
     dibujar();

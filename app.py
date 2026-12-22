@@ -2368,7 +2368,7 @@ def pos_movimientos(c):
 
 POS_DOCUMENTOS = {"DESPACHO": "despachos", "MERMA": "mermas", "SALIDA": "salidas_tienda", "SALIDA_INTERNA": "salidas_internas",
                   "INVENTARIO": "inventarios", "POS": "pos_consumos", "POS_TRF": "pos_transferencias",
-                  "CONSUMO_TIENDA": "consumos_tienda"}
+                  "CONSUMO_TIENDA": "consumos_tienda", "COMPRA": "compras"}
 
 
 @ruta("GET", "/api/pos/documento", publica=True)
@@ -2390,7 +2390,18 @@ def pos_documento(c):
     nombre_tienda = lambda i: scalar(c.db, "SELECT nombre FROM tiendas WHERE id=?", i) or "Bodega central" if i else "Bodega central"
     usuario = scalar(c.db, "SELECT nombre FROM usuarios WHERE id=?", doc.get("usuario_id")) if doc.get("usuario_id") else None
     campos, obs = [], doc.get("obs") or ""
-    if tipo == "DESPACHO":
+    lineas = [{"codigo": m["codigo"], "nombre": m["nombre"], "unidad": m["unidad"], "cantidad": abs(m["cantidad"])} for m in propios]
+    extra = {}
+    if tipo == "COMPRA":  # las líneas salen de la compra: si se editó, sus movimientos traen además las diferencias
+        titulo = f"Compra N° {did}"
+        plata = lambda v: "$" + f"{round(v or 0):,}".replace(",", ".")
+        campos = [["Proveedor", scalar(c.db, "SELECT nombre FROM proveedores WHERE id=?", doc["proveedor_id"])],
+                  ["Documento", " ".join(x for x in (TIPOS_DOC_COMPRA.get(doc["tipo_documento"], doc["tipo_documento"]), doc["documento"]) if x)],
+                  ["Tienda", nombre_tienda(doc["bodega_id"])], ["Neto", plata(doc["neto"])], ["IVA", plata(doc["iva"])], ["Total", plata(doc["total"])]]
+        lineas = rows(c.db, """SELECT a.codigo, a.nombre, u.abreviatura unidad, ci.cantidad, ROUND(ci.cantidad*ci.precio) monto FROM compra_items ci
+            JOIN articulos a ON a.id=ci.articulo_id JOIN unidades u ON u.id=a.unidad_id WHERE ci.compra_id=? ORDER BY a.nombre""", did)
+        extra = {"nota_lineas": "Cantidades en la unidad de compra. Los montos de las líneas son netos, sin IVA."}
+    elif tipo == "DESPACHO":
         titulo = f"Guía de despacho N° {did:06d}"
         campos = [["Desde", "Bodega central"], ["Hacia", nombre_tienda(doc["tienda_id"])], ["Transportista", doc["transportista"]], ["Patente", doc["patente"]]]
     elif tipo == "MERMA":
@@ -2425,8 +2436,7 @@ def pos_documento(c):
         campos.append(["Anulado", doc["anulado"]])
     estado = doc.get("estado") or "VIGENTE"
     return {"doc_tipo": tipo, "doc_id": did, "titulo": titulo, "fecha": doc["fecha"], "estado": estado,
-            "campos": [[k, v] for k, v in campos if v not in (None, "")], "obs": obs or "",
-            "lineas": [{"codigo": m["codigo"], "nombre": m["nombre"], "unidad": m["unidad"], "cantidad": abs(m["cantidad"])} for m in propios],
+            "campos": [[k, v] for k, v in campos if v not in (None, "")], "obs": obs or "", "lineas": lineas, **extra,
             # La contrapartida de la central (despacho, devolución) repite los mismos artículos: solo cuenta lo que no es de esta tienda.
             "lineas_otras_bodegas": any(m["articulo_id"] not in {p["articulo_id"] for p in propios} or
                                         (m["bodega_id"] not in (tid, CENTRAL)) for m in movs if m["bodega_id"] != tid)}
@@ -3667,17 +3677,16 @@ def reporte_mermas(c):
 
 @ruta("GET", "/api/reportes/stock-tiendas", "reportes")
 def reporte_stock_tiendas(c):
-    """Stock actual por bodega: una columna por bodega (central y cada tienda activa), filas por artículo agrupadas por categoría."""
+    """Stock actual por bodega: una columna por bodega (central y cada tienda activa), filas por artículo agrupadas por categoría.
+    Solo lo que se vende o usa en las tiendas: productos e insumos de punto de venta (sin insumos de receta, subproductos ni desechables)."""
     c.sin_tienda()
     db = c.db
     bodegas = [{"id": CENTRAL, "nombre": "Bodega central"}] + rows(db, "SELECT id, nombre FROM tiendas WHERE activo=1 ORDER BY nombre")
-    filtro, args = "", []
-    tipo = (c.q.get("tipo") or "").upper()
-    if tipo in ("PRODUCTO", "SUBPRODUCTO", "INSUMO"):
-        filtro, args = " AND a.tipo=?", [tipo]
+    clases = {"PRODUCTO": "a.tipo='PRODUCTO'", "PUNTO_VENTA": "ca.punto_venta=1"}
+    filtro = clases.get((c.q.get("tipo") or "").upper()) or f"({' OR '.join(clases.values())})"
     filas = rows(db, f"""SELECT a.id, a.codigo, a.nombre, a.tipo, a.desechable, a.costo, a.stock_minimo, u.abreviatura unidad, ca.nombre categoria, ca.punto_venta
         FROM articulos a JOIN unidades u ON u.id=a.unidad_id JOIN categorias ca ON ca.id=a.categoria_id
-        WHERE a.activo=1{filtro} ORDER BY ca.nombre COLLATE NOCASE, a.nombre COLLATE NOCASE""", *args)
+        WHERE a.activo=1 AND {filtro} ORDER BY ca.nombre COLLATE NOCASE, a.nombre COLLATE NOCASE""")
     stock = {}
     for s in rows(db, "SELECT articulo_id, bodega_id, cantidad FROM stock WHERE cantidad<>0"):
         stock.setdefault(s["articulo_id"], {})[str(s["bodega_id"])] = s["cantidad"]
