@@ -1636,10 +1636,10 @@ const REP = {
     const fmt = x => enValor ? fPeso(x) : fCant(x);
     const tiendas = d.bodegas.filter(b => b.id !== 0);
     const valTiendas = d.filas.reduce((s, r) => s + tiendas.reduce((t, b) => t + valorFila(r, b), 0), 0);
-    kpis([['Artículos', fNum(d.filas.length), 'productos e insumos de punto de venta'], ['Con stock en tiendas', fNum(d.filas.filter(r => tiendas.some(b => cant(r, b))).length)],
+    kpis([['Artículos', fNum(d.filas.length), 'activos del tipo elegido'], ['Con stock en tiendas', fNum(d.filas.filter(r => tiendas.some(b => cant(r, b))).length)],
       ['Valor en tiendas', fPeso(valTiendas), 'a costo, solo estos artículos'], ['Valor en bodega central', fPeso(d.filas.reduce((s, r) => s + valorFila(r, { id: 0 }), 0)), 'a costo, solo estos artículos']]);
-    const c = tarjeta(`<h2>Stock por tienda</h2><p class="nota">Stock actual del sistema por bodega, solo de productos e insumos de punto de venta. Las filas se agrupan por categoría.${enValor ? ' Valor = cantidad × costo unitario (insumos al último precio de compra; productos según su receta a esos precios).' : ''}</p>
-      <div class="filtros"><label>Tipo<select id="st-tipo">${[['', 'Productos e insumos de punto de venta'], ['PRODUCTO', 'Solo productos'], ['PUNTO_VENTA', 'Solo insumos de punto de venta']].map(([k, t]) => `<option value="${k}" ${k === stockRep.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    const c = tarjeta(`<h2>Stock por tienda</h2><p class="nota">Stock actual del sistema por bodega, de productos, insumos de punto de venta y desechables y aseo. Las filas se agrupan por categoría.${enValor ? ' Valor = cantidad × costo unitario (insumos al último precio de compra; productos según su receta a esos precios).' : ''}</p>
+      <div class="filtros"><label>Tipo<select id="st-tipo">${[['', 'Todos'], ['PRODUCTO', 'Productos'], ['PUNTO_VENTA', 'Insumos de punto de venta'], ['DESECHABLES', 'Insumos desechables y aseo']].map(([k, t]) => `<option value="${k}" ${k === stockRep.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Mostrar<select id="st-ver"><option value="cantidad">Cantidades</option><option value="valor" ${enValor ? 'selected' : ''}>Valor a costo</option></select></label>
       <label class="check"><input type="checkbox" id="st-central" ${stockRep.central ? 'checked' : ''}> Incluir bodega central</label>
       <label class="check"><input type="checkbox" id="st-con" ${stockRep.conStock ? 'checked' : ''}> Solo con stock</label></div>

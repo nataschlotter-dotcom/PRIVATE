@@ -905,21 +905,22 @@ c.close()
 for rep in ("rendimiento", "precios", "margenes", "compras", "despachos", "mermas", "cobertura", "panel"):
     A("GET", f"/reportes/{rep}?desde=2026-01-01")
 assert A("GET", "/reportes/margenes")["filas"][0]["nombre"] == "TOR"
-# Stock por tienda: una columna por bodega, solo productos e insumos de punto de venta, coincide con la tabla stock, filtra por clase y ordena por categoría
+# Stock por tienda: una columna por bodega, productos, insumos de punto de venta y desechables (sin insumos de receta ni subproductos), coincide con la tabla stock, filtra por clase y ordena por categoría
 st = A("GET", "/reportes/stock-tiendas")
 assert st["bodegas"][0]["id"] == 0 and len(st["bodegas"]) > 1
 c = app.conectar()
 for b in st["bodegas"]:
     esperado = c.execute("SELECT COALESCE(SUM(s.cantidad),0) FROM stock s JOIN articulos a ON a.id=s.articulo_id JOIN categorias ca ON ca.id=a.categoria_id "
-                         "WHERE a.activo=1 AND (a.tipo='PRODUCTO' OR ca.punto_venta=1) AND s.bodega_id=?", (b["id"],)).fetchone()[0]
+                         "WHERE a.activo=1 AND (a.tipo='PRODUCTO' OR ca.punto_venta=1 OR a.desechable=1) AND s.bodega_id=?", (b["id"],)).fetchone()[0]
     assert abs(sum(f["stock"].get(str(b["id"]), 0) for f in st["filas"]) - esperado) < 1e-6, b
 c.close()
 cats = [f["categoria"].lower() for f in st["filas"]]
 assert cats == sorted(cats)
-assert st["filas"] and all(f["tipo"] == "PRODUCTO" or f["punto_venta"] for f in st["filas"])
-solo_p, solo_pv = (A("GET", f"/reportes/stock-tiendas?tipo={k}")["filas"] for k in ("producto", "punto_venta"))
+assert st["filas"] and all(f["tipo"] == "PRODUCTO" or f["punto_venta"] or f["desechable"] for f in st["filas"])
+solo_p, solo_pv, solo_d = (A("GET", f"/reportes/stock-tiendas?tipo={k}")["filas"] for k in ("producto", "punto_venta", "desechables"))
 assert solo_p and all(f["tipo"] == "PRODUCTO" for f in solo_p) and solo_pv and all(f["punto_venta"] for f in solo_pv)
-assert len(solo_p) + len(solo_pv) == len(st["filas"])
+assert solo_d and all(f["desechable"] and not f["punto_venta"] for f in solo_d)
+assert len(solo_p) + len(solo_pv) + len(solo_d) == len(st["filas"])
 
 # Informes: pantalla (JSON) y Excel (.xlsx)
 import io, zipfile, xml.dom.minidom

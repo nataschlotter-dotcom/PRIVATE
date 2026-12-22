@@ -3678,11 +3678,11 @@ def reporte_mermas(c):
 @ruta("GET", "/api/reportes/stock-tiendas", "reportes")
 def reporte_stock_tiendas(c):
     """Stock actual por bodega: una columna por bodega (central y cada tienda activa), filas por artículo agrupadas por categoría.
-    Solo lo que se vende o usa en las tiendas: productos e insumos de punto de venta (sin insumos de receta, subproductos ni desechables)."""
+    Solo lo que se vende o usa en las tiendas: productos, insumos de punto de venta y desechables y aseo (sin insumos de receta ni subproductos)."""
     c.sin_tienda()
     db = c.db
     bodegas = [{"id": CENTRAL, "nombre": "Bodega central"}] + rows(db, "SELECT id, nombre FROM tiendas WHERE activo=1 ORDER BY nombre")
-    clases = {"PRODUCTO": "a.tipo='PRODUCTO'", "PUNTO_VENTA": "ca.punto_venta=1"}
+    clases = {"PRODUCTO": "a.tipo='PRODUCTO'", "PUNTO_VENTA": "ca.punto_venta=1", "DESECHABLES": "(a.desechable=1 AND ca.punto_venta=0)"}
     filtro = clases.get((c.q.get("tipo") or "").upper()) or f"({' OR '.join(clases.values())})"
     filas = rows(db, f"""SELECT a.id, a.codigo, a.nombre, a.tipo, a.desechable, a.costo, a.stock_minimo, u.abreviatura unidad, ca.nombre categoria, ca.punto_venta
         FROM articulos a JOIN unidades u ON u.id=a.unidad_id JOIN categorias ca ON ca.id=a.categoria_id
