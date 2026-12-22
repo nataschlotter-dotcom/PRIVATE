@@ -1644,7 +1644,7 @@ const REP = {
       <label class="check"><input type="checkbox" id="st-central" ${stockRep.central ? 'checked' : ''}> Incluir bodega central</label>
       <label class="check"><input type="checkbox" id="st-con" ${stockRep.conStock ? 'checked' : ''}> Solo con stock</label></div>
       <div class="tabla-barra"><input type="search" class="buscar" placeholder="Buscar artículo o categoría…" value="${esc(stockRep.q)}"><button type="button" class="btn mini csv">Descargar CSV</button></div>
-      <div class="tabla-marco stock-tiendas"></div><div class="conteo"></div>`);
+      <div class="tabla-marco stock-tiendas" tabindex="0" role="region" aria-label="Detalle de stock por tienda"></div><div class="conteo"></div>`);
     const filtradas = () => {
       const t = stockRep.q.trim().toLowerCase();
       return d.filas.filter(r => (!stockRep.conStock || bod.some(b => cant(r, b))) && (!t || `${r.codigo} ${r.nombre} ${r.categoria}`.toLowerCase().includes(t)));

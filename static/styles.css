@@ -147,6 +147,14 @@ tbody tr.grupo:hover td { background: var(--celeste-claro); }
 .stock-tiendas th.n, .stock-tiendas td.n { min-width: 84px; }
 .stock-tiendas tbody tr:not(.grupo) td:nth-child(2) { min-width: 220px; }
 .stock-tiendas td.total, .stock-tiendas th.total { background: var(--suave); }
+/* Stock por tienda: la cabecera (y la fila Total) quedan fijas y el detalle se desplaza dentro del cuadro */
+@media screen {
+  .stock-tiendas { max-height: max(320px, 65vh); overflow: auto; border: 1px solid var(--borde); border-radius: 6px; }
+  .stock-tiendas table { border-collapse: separate; border-spacing: 0; } /* con bordes unidos, el fondo de las celdas fijas deja ver el detalle */
+  .stock-tiendas thead th { position: sticky; top: 0; z-index: 2; background: var(--superficie); border-bottom: 0; box-shadow: inset 0 -2px 0 var(--borde); }
+  .stock-tiendas thead th.total { background: var(--suave); }
+  .stock-tiendas tfoot td { position: sticky; bottom: -1px; z-index: 2; background: var(--superficie); border-top: 0; box-shadow: inset 0 2px 0 var(--borde); }
+}
 .conteo { color: var(--tinta-2); font-size: 12px; margin-top: 6px; }
 .etq { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 12px; background: #eceded; color: var(--tinta); white-space: nowrap; }
 .etq.bien { background: #e0f0e6; color: #1d5c37; }
