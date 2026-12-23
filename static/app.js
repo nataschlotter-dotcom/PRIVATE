@@ -2043,7 +2043,7 @@ Vistas.solicitudes = async v => {
   const edita = can('despachos', 2);
   const abiertas = todas.filter(s => s.estado === 'PENDIENTE' || s.estado === 'EN_PREPARACION');
   const lista = filtroSol === 'abiertas' ? abiertas : todas;
-  v.innerHTML = cabecera('Solicitudes de tiendas', 'Pedidos de productos terminados e insumos de punto de venta que las tiendas hacen desde el POS. Se muestra el stock de la bodega central de cada artículo.');
+  v.innerHTML = cabecera('Solicitudes de tiendas', 'Pedidos de productos terminados, insumos de punto de venta y desechables y aseo que las tiendas hacen desde el POS. Se muestra el stock de la bodega central de cada artículo.');
   v.append(pestanas([['abiertas', `Por atender (${abiertas.length})`], ['todas', 'Todas (últimos 30 días)']], filtroSol, k => { filtroSol = k; render(); }));
   const caja = v.appendChild(document.createElement('div'));
   caja.innerHTML = lista.length ? lista.map(s => {
@@ -2054,7 +2054,7 @@ Vistas.solicitudes = async v => {
       ${s.obs ? `<p class="nota"><b>Observación de la tienda:</b> ${esc(s.obs)}</p>` : ''}
       ${s.respuesta ? `<p class="nota"><b>Respuesta:</b> ${esc(s.respuesta)}</p>` : ''}
       <div class="tabla-marco"><table><thead><tr><th>Artículo</th><th>Clase</th><th class="n">Pedido</th><th class="n">Stock bodega central</th><th>Unidad</th></tr></thead><tbody>
-      ${s.items.map(i => { const falta = i.stock_central < i.cantidad - 1e-9; return `<tr><td>${esc(i.codigo)} · ${esc(i.nombre)}</td><td class="tenue">${i.tipo === 'PRODUCTO' ? 'Producto terminado' : 'Insumo punto de venta'} · ${esc(i.categoria || '')}</td>
+      ${s.items.map(i => { const falta = i.stock_central < i.cantidad - 1e-9; return `<tr><td>${esc(i.codigo)} · ${esc(i.nombre)}</td><td class="tenue">${i.tipo === 'PRODUCTO' ? 'Producto terminado' : i.punto_venta ? 'Insumo punto de venta' : 'Desechable / aseo'} · ${esc(i.categoria || '')}</td>
         <td class="n"><b>${fCant(i.cantidad)}</b></td><td class="n ${falta ? 'neg' : ''}">${fCant(i.stock_central)}${falta ? ` ${etq(i.stock_central <= 0 ? 'Sin stock' : 'No alcanza', 'mal')}` : ''}</td><td>${esc(i.unidad)}</td></tr>`; }).join('')}
       </tbody></table></div>
       ${edita && (s.estado === 'PENDIENTE' || s.estado === 'EN_PREPARACION') ? `<div class="acciones" style="margin-top:10px">

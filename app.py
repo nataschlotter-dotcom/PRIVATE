@@ -2782,13 +2782,15 @@ def pos_compras_anular(c):
     return {"ok": True}
 
 
-# ---- solicitudes de pedido de las tiendas a producción (productos terminados e insumos de punto de venta)
+# ---- solicitudes de pedido de las tiendas a producción (productos terminados, insumos de punto de venta y desechables y aseo)
 # La tienda las crea en el POS; producción las ve (aviso en pantalla) con el stock de la bodega central, y las marca
 # en preparación, atendidas (idealmente con la guía de despacho) o rechazadas. La solicitud no mueve stock.
 
 ESTADOS_SOLICITUD = {"PENDIENTE": "Pendiente", "EN_PREPARACION": "En preparación", "ATENDIDA": "Atendida",
                      "RECHAZADA": "Rechazada", "ANULADA": "Anulada por la tienda"}
-SQL_SOLICITABLE = "(a.tipo='PRODUCTO' OR (a.tipo='INSUMO' AND ca.punto_venta=1))"
+SQL_SOLICITABLE = "(a.tipo='PRODUCTO' OR (a.tipo='INSUMO' AND (ca.punto_venta=1 OR a.desechable=1)))"
+SQL_CLASE_SOLICITUD = ("CASE WHEN a.tipo='PRODUCTO' THEN 'Productos terminados' WHEN ca.punto_venta=1 THEN 'Insumos de punto de venta' "
+                       "ELSE 'Desechables y aseo' END")
 
 
 def solicitudes_de(db, where, *args, limite=300):
@@ -2797,25 +2799,25 @@ def solicitudes_de(db, where, *args, limite=300):
     for s in sols:
         s["estado_nombre"] = ESTADOS_SOLICITUD.get(s["estado"], s["estado"])
         s["items"] = rows(db, f"""SELECT si.articulo_id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad, ca.nombre categoria,
-            COALESCE(ca.punto_venta,0) punto_venta, si.cantidad, COALESCE(sc.cantidad,0) stock_central
+            COALESCE(ca.punto_venta,0) punto_venta, {SQL_CLASE_SOLICITUD} clase, si.cantidad, COALESCE(sc.cantidad,0) stock_central
             FROM solicitud_items si JOIN articulos a ON a.id=si.articulo_id JOIN unidades u ON u.id=a.unidad_id
             LEFT JOIN categorias ca ON ca.id=a.categoria_id LEFT JOIN stock sc ON sc.articulo_id=a.id AND sc.bodega_id={CENTRAL}
-            WHERE si.solicitud_id=? ORDER BY a.tipo DESC, ca.nombre, a.nombre""", s["id"])
+            WHERE si.solicitud_id=? ORDER BY a.tipo DESC, ca.punto_venta DESC, ca.nombre, a.nombre""", s["id"])
         s["faltan"] = sum(1 for i in s["items"] if i["stock_central"] < i["cantidad"] - 1e-9)
     return sols
 
 
 @ruta("GET", "/api/pos/solicitudes", publica=True)
 def pos_solicitudes_lista(c):
-    """Lo que la tienda puede pedir (productos terminados e insumos de punto de venta) y sus solicitudes recientes."""
+    """Lo que la tienda puede pedir (productos terminados, insumos de punto de venta y desechables y aseo) y sus solicitudes recientes."""
     pos_autorizar(c)
     tid = pos_tienda(c.db, c.q.get("tienda_id"))
     desde = (hoy_d() - timedelta(days=60)).isoformat()
     return {"articulos": rows(c.db, f"""SELECT a.id articulo_id, a.codigo, a.nombre, a.tipo, u.abreviatura unidad, ca.nombre categoria,
-                CASE WHEN a.tipo='PRODUCTO' THEN 'Productos terminados' ELSE 'Insumos de punto de venta' END clase,
+                {SQL_CLASE_SOLICITUD} clase,
                 COALESCE(s.cantidad,0) stock FROM articulos a JOIN unidades u ON u.id=a.unidad_id JOIN categorias ca ON ca.id=a.categoria_id
                 LEFT JOIN stock s ON s.articulo_id=a.id AND s.bodega_id=?
-                WHERE a.activo=1 AND {SQL_SOLICITABLE} ORDER BY a.tipo DESC, ca.nombre, a.nombre""", tid),
+                WHERE a.activo=1 AND {SQL_SOLICITABLE} ORDER BY a.tipo DESC, ca.punto_venta DESC, ca.nombre, a.nombre""", tid),
             "solicitudes": solicitudes_de(c.db, "s.tienda_id=? AND (substr(s.creado,1,10)>=? OR s.estado IN ('PENDIENTE','EN_PREPARACION'))", tid, desde)}
 
 
@@ -2833,7 +2835,7 @@ def pos_solicitudes_crear(c):
     items = lineas(d.get("items"))
     for i in items:
         if not row(c.db, f"SELECT a.id FROM articulos a JOIN categorias ca ON ca.id=a.categoria_id WHERE a.id=? AND a.activo=1 AND {SQL_SOLICITABLE}", i["articulo_id"]):
-            raise ApiError(400, f"El artículo {i['articulo_id']} no se puede pedir: solo productos terminados e insumos de punto de venta.")
+            raise ApiError(400, f"El artículo {i['articulo_id']} no se puede pedir: solo productos terminados, insumos de punto de venta y desechables y aseo.")
     creado = cuando if len(cuando) > 10 else ahora_dt().strftime("%Y-%m-%d %H:%M:%S")
     sid = c.db.execute("INSERT INTO solicitudes(tienda_id,creado,responsable,obs,referencia) VALUES(?,?,?,?,?)",
                        (tid, creado, txt(d.get("responsable"), "El responsable", False, 100), txt(d.get("obs"), "La observación", False, 300), ref)).lastrowid

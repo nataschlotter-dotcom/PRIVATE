@@ -611,6 +611,14 @@ _sp = P("GET", f"/pos/solicitudes?tienda_id={tienda}", token=clave)
 _pedibles = {a["articulo_id"]: a for a in _sp["articulos"]}
 assert _bomb in _pedibles and harina not in _pedibles and _pedibles[_bomb]["clase"] == "Insumos de punto de venta"
 _prod = next(a for a, x in _pedibles.items() if x["tipo"] == "PRODUCTO")
+_aseo = next(a for a, x in _pedibles.items() if x["clase"] == "Desechables y aseo")  # desechables y aseo también se piden
+assert {x["clase"] for x in _pedibles.values()} == {"Productos terminados", "Insumos de punto de venta", "Desechables y aseo"}
+_sa = P("POST", "/pos/solicitudes", {"referencia": "POSSOL-aseo", "tienda_id": tienda, "responsable": "Ana", "fecha_hora": app.hoy_d().isoformat() + " 08:00:00",
+                                     "items": [{"articulo_id": _aseo, "cantidad": 4}, {"articulo_id": _bomb, "cantidad": 1}]}, token=clave)["solicitud"]
+assert {i["articulo_id"]: i["clase"] for i in _sa["items"]} == {_aseo: "Desechables y aseo", _bomb: "Insumos de punto de venta"}
+_va = next(s for s in A("GET", "/solicitudes") if s["id"] == _sa["id"])
+assert next(i for i in _va["items"] if i["articulo_id"] == _aseo)["cantidad"] == 4
+P("POST", "/pos/solicitudes/anular", {"tienda_id": tienda, "solicitud_id": _sa["id"]}, token=clave)
 _cuando_sol = app.hoy_d().isoformat() + " 09:00:00"  # reciente: la lista muestra las cerradas de los últimos 30 días
 _sol = {"referencia": "POSSOL-test-1", "tienda_id": tienda, "responsable": "Ana", "obs": "para el sábado", "fecha_hora": _cuando_sol,
         "items": [{"articulo_id": _prod, "cantidad": 2}, {"articulo_id": _bomb, "cantidad": 5}]}

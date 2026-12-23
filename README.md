@@ -185,7 +185,7 @@ Endpoints, todos con la cabecera `X-POS-Token`:
   Actualiza el último precio del insumo. Rechaza otros artículos. Idempotente por referencia (tabla `pos_compras`). Las
   compras de la central siguen con `bodega_id` 0.
 - **Solicitudes de pedido** (`GET/POST /api/pos/solicitudes`, `POST /api/pos/solicitudes/anular`): la tienda pide
-  **productos terminados e insumos de punto de venta**. No mueven stock (tablas `solicitudes` y `solicitud_items`).
+  **productos terminados, insumos de punto de venta y desechables y aseo**. No mueven stock (tablas `solicitudes` y `solicitud_items`).
   - **Logística → Solicitudes de tiendas** (módulo *Despachos*) las muestra con el **stock de la bodega central** de cada
     línea, marca lo que no alcanza, y permite ponerlas *En preparación*, *Atendida* o *Rechazada* (con motivo, que ve la
     tienda). **Crear guía de despacho** abre una guía con la tienda y lo pedido (hasta lo que hay); al emitirla, la
