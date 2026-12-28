@@ -1485,8 +1485,59 @@ async function formularioGuia(g = null, sol = null) {
     render(); verGuia(r.id);
   });
 }
-/* Guía en formato ticket para impresora térmica de 80 mm (Xprinter XP-80): 72 mm imprimibles, solo negro, sin logo
-   (en papel térmico sale como una mancha). Se imprime desde un iframe propio para usar su tamaño de página. */
+/* ---------- Impresora térmica (Xprinter XP-80 y similares) ----------
+   Los ajustes son de cada computador (localStorage): cada uno puede tener otra impresora. La impresora misma se elige en la
+   ventana de impresión: el navegador no deja que una página web la escoja. */
+const IMPRESORA_BASE = { nombre: 'Xprinter XP-80', ip: '', papel: 80, letra: 100, negrita: false, copias: 1, avance: 6, mover: 0 };
+const limitar = (x, min, max, defecto) => { const n = Number(x); return x === '' || x == null || !Number.isFinite(n) ? defecto : Math.min(max, Math.max(min, n)); };
+function normalizarImpresora(c) {
+  const b = IMPRESORA_BASE;
+  return { nombre: String(c.nombre || b.nombre).trim().slice(0, 40), ip: String(c.ip || '').trim().slice(0, 40), papel: Number(c.papel) === 58 ? 58 : 80,
+    letra: [90, 100, 115, 130].includes(Number(c.letra)) ? Number(c.letra) : b.letra, negrita: !!c.negrita,
+    copias: Math.round(limitar(c.copias, 1, 3, b.copias)), avance: limitar(c.avance, 0, 40, b.avance), mover: limitar(c.mover, -4, 4, b.mover) };
+}
+function configImpresora() {
+  try { return normalizarImpresora(JSON.parse(localStorage.getItem('ns_impresora')) || {}); } catch { return { ...IMPRESORA_BASE }; }
+}
+// Documento del ticket: 72 mm imprimibles en papel de 80 (48 en papel de 58), solo negro y sin logo (en térmico sale como una mancha)
+function htmlTermico(titulo, cuerpo, c, copias = c.copias) {
+  const ancho = c.papel === 58 ? 48 : 72, px = n => `${(n * c.letra / 100).toFixed(2)}px`;
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${esc(titulo)}</title><style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; }
+    body { width: ${c.papel}mm; font: ${px(12)}/1.3 Arial, Helvetica, sans-serif; }
+    .hoja { width: ${ancho}mm; margin-left: ${(c.papel - ancho) / 2 + c.mover}mm; padding: 3mm 0 ${c.avance}mm; }
+    .hoja + .hoja { break-before: page; }
+    ${c.negrita ? '.hoja, .hoja * { font-weight: 700; }' : ''}
+    .c { text-align: center; } .b { font-weight: 700; }
+    .marca { font-size: ${px(15)}; font-weight: 700; letter-spacing: .5px; }
+    .tit { font-size: ${px(12)}; margin-top: 2px; } .num { font-size: ${px(20)}; font-weight: 700; margin: 2px 0 4px; }
+    .anulada { border: 2px solid #000; font-weight: 700; font-size: ${px(14)}; padding: 2px; margin: 4px 0; }
+    .sep { border-top: 1px dashed #000; margin: 5px 0; }
+    .f { display: flex; justify-content: space-between; gap: 6px; } .f span:last-child { text-align: right; white-space: nowrap; }
+    .dato { margin: 1px 0; word-wrap: break-word; }
+    .grupo { font-weight: 700; text-transform: uppercase; font-size: ${px(11)}; margin: 6px 0 2px; }
+    .it { margin-bottom: 4px; } .nom { font-weight: 700; word-wrap: break-word; }
+    .tot { font-size: ${px(13)}; } .tot.total { font-size: ${px(15)}; font-weight: 700; margin-top: 2px; }
+    .firma { margin-top: 16mm; border-top: 1px solid #000; text-align: center; padding-top: 2px; }
+    .legal { font-size: ${px(9.5)}; text-align: center; margin-top: 6mm; }
+    .regla { border: 1px solid #000; border-top: 0; height: 3mm; margin-top: 4px; }
+  </style></head><body>${`<div class="hoja">${cuerpo}</div>`.repeat(copias)}</body></html>`;
+}
+// Imprime desde un iframe propio, para usar su tamaño de página
+function imprimirTermico(titulo, cuerpo, c = configImpresora()) {
+  document.getElementById('ticket-80')?.remove();
+  const f = Object.assign(document.createElement('iframe'), { id: 'ticket-80', title: `${titulo} para impresora térmica` });
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  document.body.append(f);
+  f.contentDocument.open(); f.contentDocument.write(htmlTermico(titulo, cuerpo, c)); f.contentDocument.close();
+  // Página tan alta como el ticket (el navegador no acepta alto "auto"): sin papel en blanco al final. Nunca más corta que
+  // ancha: Chrome la tomaría como horizontal y el ticket saldría girado.
+  const altoMm = Math.max(c.papel + 10, Math.ceil($('.hoja', f.contentDocument).getBoundingClientRect().height * 25.4 / 96) + 1);
+  f.contentDocument.head.insertAdjacentHTML('beforeend', `<style>@page { size: ${c.papel}mm ${altoMm}mm; margin: 0; }</style>`);
+  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); }, 150);
+}
+/* Guía en formato ticket */
 function imprimirTicketGuia(g) {
   const num = String(g.id).padStart(6, '0');
   const recibida = g.recepcion === 'RECIBIDA';
@@ -1495,23 +1546,7 @@ function imprimirTicketGuia(g) {
     `<div class="it"><div class="nom">${esc(i.nombre)}</div>
       <div class="f"><span>${esc(i.codigo)} · ${fCant(i.cantidad)} ${esc(i.unidad)} x ${fPrecio(i.precio)}</span><span>${fPeso(i.cantidad * i.precio)}</span></div>
       ${recibida && i.recibido !== null && i.recibido < i.cantidad ? `<div class="f"><span>Recibido: ${fCant(i.recibido)} ${esc(i.unidad)}</span><span></span></div>` : ''}</div>`).join('')).join('');
-  const html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Guía ${num}</title><style>
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; }
-    body { width: 72mm; margin: 0 auto; padding: 3mm 0 6mm; font: 12px/1.3 Arial, Helvetica, sans-serif; }
-    .c { text-align: center; } .b { font-weight: 700; }
-    .marca { font-size: 15px; font-weight: 700; letter-spacing: .5px; }
-    .tit { font-size: 12px; margin-top: 2px; } .num { font-size: 20px; font-weight: 700; margin: 2px 0 4px; }
-    .anulada { border: 2px solid #000; font-weight: 700; font-size: 14px; padding: 2px; margin: 4px 0; }
-    .sep { border-top: 1px dashed #000; margin: 5px 0; }
-    .f { display: flex; justify-content: space-between; gap: 6px; } .f span:last-child { text-align: right; white-space: nowrap; }
-    .dato { margin: 1px 0; word-wrap: break-word; }
-    .grupo { font-weight: 700; text-transform: uppercase; font-size: 11px; margin: 6px 0 2px; }
-    .it { margin-bottom: 4px; } .nom { font-weight: 700; word-wrap: break-word; }
-    .tot { font-size: 13px; } .tot.total { font-size: 15px; font-weight: 700; margin-top: 2px; }
-    .firma { margin-top: 16mm; border-top: 1px solid #000; text-align: center; padding-top: 2px; }
-    .legal { font-size: 9.5px; text-align: center; margin-top: 6mm; }
-  </style></head><body>
+  const cuerpo = `
     <div class="c"><div class="marca">NATA &amp; SCHLOTT</div><div class="tit">GUÍA DE DESPACHO INTERNA</div><div class="num">N° ${num}</div>
       ${g.estado === 'ANULADO' ? '<div class="anulada">ANULADA</div>' : ''}</div>
     <div class="sep"></div>
@@ -1527,17 +1562,8 @@ function imprimirTicketGuia(g) {
     <div class="f tot total"><span>TOTAL</span><span>${fPeso(g.total)}</span></div>
     ${g.obs ? `<div class="sep"></div><div class="dato"><b>Observación:</b> ${esc(g.obs)}</div>` : ''}
     <div class="firma">Entrega</div><div class="firma">Recibe conforme</div>
-    <div class="legal">Documento de control interno. No reemplaza la guía de despacho electrónica exigida por el SII.</div>
-  </body></html>`;
-  document.getElementById('ticket-80')?.remove();
-  const f = Object.assign(document.createElement('iframe'), { id: 'ticket-80', title: `Guía ${num} para impresora térmica` });
-  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
-  document.body.append(f);
-  f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
-  // Página de 80 mm de ancho y tan alta como el ticket (el navegador no acepta alto "auto"): sin papel en blanco al final
-  const altoMm = Math.ceil(f.contentDocument.body.scrollHeight * 25.4 / 96) + 6;
-  f.contentDocument.head.insertAdjacentHTML('beforeend', `<style>@page { size: 80mm ${altoMm}mm; margin: 0; }</style>`);
-  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); }, 150);
+    <div class="legal">Documento de control interno. No reemplaza la guía de despacho electrónica exigida por el SII.</div>`;
+  imprimirTermico(`Guía ${num}`, cuerpo);
 }
 async function verGuia(id) {
   const g = await api('GET', `/despachos/${id}`);
@@ -1553,7 +1579,7 @@ async function verGuia(id) {
     ${g.obs ? `<p><b>Observación:</b> ${esc(g.obs)}</p>` : ''}<div class="firmas"><div>Entrega</div><div>Recibe conforme</div></div>
     <p class="legal">Documento de control interno. No reemplaza la guía de despacho electrónica exigida por el SII.</p>
     <div class="no-imprimir">${htmlEdiciones(g.ediciones)}</div>
-    <div class="modal-pie no-imprimir">${puedeEditarGuia(g) ? '<button type="button" class="btn g-editar">Editar guía</button>' : ''}${g.estado === 'VIGENTE' && can('despachos', 2) && !S.usuario.tienda_id && puede('anular_despachos') ? '<button type="button" class="btn peligro g-anular">Anular guía</button>' : ''}<button type="button" class="btn imprimir-80">Imprimir en térmica (80 mm)</button><button type="button" class="btn primario imprimir">Imprimir</button></div>`, true);
+    <div class="modal-pie no-imprimir">${puedeEditarGuia(g) ? '<button type="button" class="btn g-editar">Editar guía</button>' : ''}${g.estado === 'VIGENTE' && can('despachos', 2) && !S.usuario.tienda_id && puede('anular_despachos') ? '<button type="button" class="btn peligro g-anular">Anular guía</button>' : ''}<button type="button" class="btn imprimir-80">Imprimir en térmica (${configImpresora().papel} mm)</button><button type="button" class="btn primario imprimir">Imprimir</button></div>`, true);
   $('.imprimir', m.el).addEventListener('click', () => print());
   $('.imprimir-80', m.el).addEventListener('click', () => imprimirTicketGuia(g));
   $('.g-editar', m.el)?.addEventListener('click', () => { m.cerrar(); formularioGuia(g); });
@@ -1900,9 +1926,71 @@ async function tarjetaPos(v) {
 }
 
 /* ---------- arranque y rutas ---------- */
+/* ---------- Mantenimiento: configuración de impresoras (de este computador) ---------- */
+function ticketPrueba(c) {
+  return `<div class="c"><div class="marca">NATA &amp; SCHLOTT</div><div class="tit">PRUEBA DE IMPRESIÓN</div><div class="num">${esc(c.nombre)}</div></div>
+    <div class="sep"></div>
+    <div class="dato"><b>Papel:</b> ${c.papel} mm · <b>Letra:</b> ${c.letra}%${c.negrita ? ' · <b>Negrita</b>' : ''}</div>
+    <div class="dato"><b>Tildes:</b> á é í ó ú ñ Ñ ¿? ¡! $</div>
+    <div class="sep"></div><div class="grupo">Productos</div>
+    <div class="it"><div class="nom">GALLETÓN DE EJEMPLO CON UN NOMBRE LARGO</div><div class="f"><span>P0000 · 12 un x $1.000</span><span>$12.000</span></div></div>
+    <div class="it"><div class="nom">PIÑA EN BOLSA (EJEMPLO)</div><div class="f"><span>P0000 · 3 un x $2.500</span><span>$7.500</span></div></div>
+    <div class="sep"></div><div class="f tot total"><span>TOTAL</span><span>$19.500</span></div>
+    <div class="regla"></div><div class="f"><span>◄ borde</span><span>borde ►</span></div>
+    <div class="legal">Los dos bordes de la regla deben verse completos. Si falta uno, usa «Mover».</div>`;
+}
+function tarjetaImpresoras(v) {
+  const t = v.appendChild(Object.assign(document.createElement('div'), { className: 'tarjeta' }));
+  const c0 = configImpresora();
+  const op = (lista, sel) => lista.map(([k, n]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${n}</option>`).join('');
+  t.innerHTML = `<h2>Configuración de impresoras</h2>
+    <p class="nota">Impresora térmica para las guías de despacho. Estos ajustes se guardan <b>solo en este computador</b>: repítelos en cada equipo que imprima.</p>
+    <div class="imp-cuerpo"><form novalidate class="imp-form"><div class="campos">
+      <label class="campo"><span>Impresora</span><input name="nombre" maxlength="40" autocomplete="off"><small>Escribe el nombre con que aparece en Windows.</small></label>
+      <label class="campo"><span>IP de la impresora (opcional)</span><input name="ip" maxlength="40" placeholder="Ej. 192.168.1.50" autocomplete="off"><small>Solo si está en red; se usa en los pasos de abajo.</small></label>
+      <label class="campo"><span>Papel</span><select name="papel">${op([[80, '80 mm (XP-80)'], [58, '58 mm']], c0.papel)}</select></label>
+      <label class="campo"><span>Tamaño de letra</span><select name="letra">${op([[90, 'Chica'], [100, 'Normal'], [115, 'Grande'], [130, 'Muy grande']], c0.letra)}</select></label>
+      <label class="campo"><span>Copias</span><select name="copias">${op([[1, '1'], [2, '2'], [3, '3']], c0.copias)}</select></label>
+      <label class="campo"><span>Espacio al final (mm)</span><input name="avance" type="number" min="0" max="40" step="1"><small>Súbelo si el corte queda sobre el texto.</small></label>
+      <label class="campo"><span>Mover (mm)</span><input name="mover" type="number" min="-4" max="4" step="0.5"><small>Negativo: izquierda. Positivo: derecha.</small></label>
+      <label class="campo check todo"><input type="checkbox" name="negrita"><span>Todo en negrita (si la letra sale pálida)</span></label>
+    </div><div class="modal-pie"><button type="button" class="btn imp-base">Volver a valores de la XP-80</button><button type="button" class="btn imp-prueba">Imprimir prueba</button><button class="btn primario">Guardar</button></div></form>
+    <div class="imp-vista"><span class="tenue">Vista previa</span><iframe title="Vista previa del ticket" tabindex="-1" scrolling="no"></iframe></div></div>
+    <details class="imp-pasos"><summary>Cómo instalar la XP-80 en Windows 10 y 11</summary><div></div></details>`;
+  const f = $('.imp-form', t), marco = $('.imp-vista iframe', t);
+  const datos = () => normalizarImpresora({ ...Object.fromEntries(new FormData(f)), negrita: f.negrita.checked });
+  const llenar = c => { for (const k of ['nombre', 'ip', 'papel', 'letra', 'copias', 'avance', 'mover']) f.elements[k].value = c[k]; f.negrita.checked = c.negrita; };
+  const pintar = () => {
+    const c = datos();
+    marco.onload = () => { marco.style.height = Math.ceil($('.hoja', marco.contentDocument).getBoundingClientRect().height) + 'px'; };
+    marco.style.width = c.papel + 'mm';
+    marco.srcdoc = htmlTermico('Vista previa', ticketPrueba(c), c, 1);
+    const ip = c.ip ? `<b>${esc(c.ip)}</b>` : 'la IP de la impresora';
+    $('.imp-pasos div', t).innerHTML = `<ol>
+      <li>Instala el <b>driver de Xprinter para la XP-80</b> (CD de la impresora o sitio de Xprinter). Por USB, conéctala y enciéndela.</li>
+      <li>Si está en red, agrégala en Windows:<ul>
+        <li><b>Windows 10:</b> Configuración → Dispositivos → Impresoras y escáneres → Agregar una impresora o un escáner.</li>
+        <li><b>Windows 11:</b> Configuración → Bluetooth y dispositivos → Impresoras y escáneres → Agregar dispositivo.</li>
+        <li>En ambos: <b>La impresora que deseo no está en la lista</b> (o <b>Agregar manualmente</b>) → agregar por <b>dirección TCP/IP</b> → ${ip} → driver <b>Xprinter XP-80</b>.</li></ul></li>
+      <li>En <b>Preferencias de impresión</b> de la impresora: papel de <b>${c.papel} mm</b>, orientación <b>Vertical</b> y <b>corte al final</b>.</li>
+      <li>Presiona <b>Imprimir prueba</b>. En la ventana de impresión elige el destino <b>${esc(c.nombre)}</b> y en <i>Más ajustes</i>: márgenes <b>Ninguno</b>, escala <b>Predeterminada (100)</b> y sin <b>Encabezados y pies de página</b>. Chrome suele recordar la última impresora usada: revisa el destino antes de imprimir una hoja carta.</li></ol>`;
+  };
+  llenar(c0); pintar();
+  f.addEventListener('input', pintar);
+  f.addEventListener('submit', e => {
+    e.preventDefault();
+    const c = datos();
+    try { localStorage.setItem('ns_impresora', JSON.stringify(c)); } catch { return aviso('Este navegador no permite guardar los ajustes.', 1); }
+    llenar(c); pintar(); aviso('Impresora guardada en este computador.');
+  });
+  $('.imp-base', t).addEventListener('click', () => { llenar({ ...IMPRESORA_BASE, ip: f.ip.value }); pintar(); aviso('Valores de la XP-80 cargados. Presiona Guardar para usarlos.'); });
+  $('.imp-prueba', t).addEventListener('click', () => { const c = datos(); imprimirTermico('Prueba de impresión', ticketPrueba(c), c); });
+}
+
 /* ---------- Mantenimiento: cambiar la unidad de medida de un artículo con historial ---------- */
 Vistas.mantenimiento = async v => {
-  v.innerHTML = cabecera('Mantenimiento', 'Herramientas para corregir datos que no se pueden cambiar desde las pantallas normales. Descarga un respaldo en Configuración antes de usarlas.');
+  v.innerHTML = cabecera('Mantenimiento', 'Configura la impresora de este computador y corrige datos que no se pueden cambiar desde las pantallas normales. Descarga un respaldo en Configuración antes de corregir datos.');
+  tarjetaImpresoras(v);
   if (!puede('mantenimiento')) {
     v.insertAdjacentHTML('beforeend', '<div class="tarjeta"><p class="nota">Tu perfil no tiene la acción crítica <b>Mantenimiento</b>. Pídela al administrador en Usuarios y perfiles.</p></div>');
     return;

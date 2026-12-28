@@ -19,6 +19,7 @@ Abre http://localhost:8080. La primera vez se crea la cuenta del administrador.
 
 ## Impresora térmica (Xprinter XP-80)
 
+- **Mantenimiento → Configuración de impresoras**: papel (80 o 58 mm), tamaño de letra, negrita, copias, espacio al final y ajuste lateral, con vista previa, **Imprimir prueba** y los pasos para Windows 10 y 11. Se guarda en cada computador (`localStorage`, clave `ns_impresora`). La impresora se elige en la ventana de impresión: el navegador no permite que la página la escoja.
 - En **Ver guía**, el botón **Imprimir en térmica (80 mm)** imprime la guía en formato ticket: 80 mm de ancho, el largo justo, solo texto negro.
 - **Impresión directa, sin la ventana de Chrome:** ejecuta una vez `acceso_directo_impresion.bat`. Crea en el Escritorio el acceso **"Sistema Nata y Schlott (imprime directo)"**, que abre `abrir_impresion_directa.bat`:
   - inicia el sistema si no está abierto;

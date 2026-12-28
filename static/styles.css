@@ -321,3 +321,10 @@ body:not(:has(#lateral)) #ay-boton, body:not(:has(#lateral)) .ay-panel { display
 .solicitud .sol-cab h2 { margin: 0; }
 .solicitud .sol-cab p { margin: 2px 0 0; }
 @media (max-width: 700px) { .aviso-solicitudes { top: auto; bottom: 12px; right: 12px; left: 12px; max-width: none; } }
+
+/* Mantenimiento: configuración de impresoras */
+.imp-cuerpo { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.imp-form { flex: 1 1 420px; min-width: 0; }
+.imp-vista { flex: none; display: grid; gap: 4px; font-size: 12.5px; max-width: 100%; overflow-x: auto; }
+.imp-vista iframe { box-sizing: content-box; border: 1px solid var(--borde); border-radius: 4px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+.imp-pasos { margin-top: 12px; } .imp-pasos summary { cursor: pointer; font-weight: 600; } .imp-pasos li { margin: 4px 0; }
